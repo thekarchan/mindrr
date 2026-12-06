@@ -1,0 +1,38 @@
+.DS_Store
+.build/
+.build-xcode/
+.build-release/
+.home/
+artifacts/*.tmp
+
+# XcodeGen output: regenerate with ./scripts/generate.sh
+*.xcodeproj
+xcuserdata/
+*.xcuserstate
+
+# SwiftPM
+.swiftpm/
+Package.resolved
+
+# Agent instructions and scratch files
+AGENTS.md
+CLAUDE.md
+.claude/
+.cursor/
+
+# Private development materials
+AGENTS.md
+*PROMPTS.md
+**/prompts/
+**/PROMPTS/
+
+# Local tooling configuration
+.*assistant*/
+*.private.md
+
+artifacts/*
+!artifacts/icon-master-light.png
+!artifacts/icon-master-dark.png
+!artifacts/icon-light-squircle.png
+!artifacts/icon-dark-squircle.png
+!artifacts/installer-background.png

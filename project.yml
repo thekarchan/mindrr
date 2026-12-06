@@ -1,0 +1,251 @@
+name: Mindrr
+options:
+  bundleIdPrefix: com.maplet
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  xcodeVersion: "27.0"
+  knownRegions:
+    - en
+    - Base
+    - zh-Hans
+    - zh-HK
+    - zh-TW
+
+packages:
+  MindKit:
+    path: MindKit
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    MARKETING_VERSION: "0.7.2"
+    CURRENT_PROJECT_VERSION: "27"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CLANG_ENABLE_MODULES: YES
+
+targets:
+  Mindrr:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources/Assets.xcassets
+      - path: App/Resources/AppIcon.icon
+      - path: App/Resources/MindrrDocument.icns
+      - path: App/Resources/Localizable.xcstrings
+    dependencies:
+      - package: MindKit
+        product: MindKit
+      - target: QuickLookExtension
+      - target: ThumbnailExtension
+    settings:
+      base:
+        PRODUCT_NAME: Mindrr
+        # Keep the existing app identity for sandbox data, bookmarks, and preferences.
+        PRODUCT_BUNDLE_IDENTIFIER: com.maplet.app
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Mindrr
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_EMIT_LOC_STRINGS: YES
+        DEAD_CODE_STRIPPING: YES
+    info:
+      path: App/Resources/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconFile: AppIcon
+        CFBundleIconName: AppIcon
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Mindrr Mind Map
+            CFBundleTypeRole: Editor
+            CFBundleTypeIconFile: MindrrDocument
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.maplet.mindx
+            NSDocumentClass: MapletDocument
+          - CFBundleTypeName: XMind Workbook
+            CFBundleTypeRole: Editor
+            CFBundleTypeIconSystemGenerated: true
+            CFBundleTypeIconFile: AppIcon
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.xmind.openformat.xmind
+              - org.xmind.open-concept-map
+            NSDocumentClass: MapletDocument
+          - CFBundleTypeName: FreeMind or Freeplane Map
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - net.sourceforge.freemind.mm
+            NSDocumentClass: MapletDocument
+          - CFBundleTypeName: MindManager Map
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.mindjet.mindmanager.mmap
+            NSDocumentClass: MapletDocument
+          - CFBundleTypeName: MindNode Map
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSTypeIsPackage: true
+            LSItemContentTypes:
+              - com.maplet.imported.mindnode
+            NSDocumentClass: MapletDocument
+          - CFBundleTypeName: OPML Outline
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.opml.opml
+            NSDocumentClass: MapletDocument
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.maplet.mindx
+            UTTypeDescription: Mindrr Mind Map
+            UTTypeIconFile: MindrrDocument
+            UTTypeConformsTo:
+              - com.pkware.zip-archive
+              - public.data
+              - public.composite-content
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mindrr
+                - mindx
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.xmind.openformat.xmind
+            UTTypeDescription: XMind Workbook
+            UTTypeIconFile: AppIcon
+            UTTypeConformsTo:
+              - com.pkware.zip-archive
+              - public.data
+              - public.composite-content
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - xmind
+              public.mime-type: application/vnd.xmind.workbook
+          - UTTypeIdentifier: net.sourceforge.freemind.mm
+            UTTypeDescription: FreeMind or Freeplane Map
+            UTTypeConformsTo:
+              - public.xml
+              - public.content
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mm
+          - UTTypeIdentifier: com.mindjet.mindmanager.mmap
+            UTTypeDescription: MindManager Map
+            UTTypeConformsTo:
+              - com.pkware.zip-archive
+              - public.composite-content
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mmap
+          - UTTypeIdentifier: com.maplet.imported.mindnode
+            UTTypeDescription: MindNode Map
+            UTTypeConformsTo:
+              - public.data
+              - com.apple.package
+              - public.composite-content
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mindnode
+          - UTTypeIdentifier: org.opml.opml
+            UTTypeDescription: OPML Outline
+            UTTypeConformsTo:
+              - public.xml
+              - public.content
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - opml
+              public.mime-type: text/x-opml
+        NSServices:
+          - NSMenuItem:
+              default: "Mindrr/New Mind Map from Selection"
+            NSMessage: createMindMapFromSelection
+            NSPortName: Mindrr
+            NSSendTypes:
+              - public.plain-text
+              - NSStringPboardType
+    entitlements:
+      path: App/Resources/Mindrr.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+
+  QuickLookExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: QuickLookExtension/Sources
+    dependencies:
+      - package: MindKit
+        product: MindKit
+    settings:
+      base:
+        PRODUCT_NAME: QuickLookExtension
+        PRODUCT_BUNDLE_IDENTIFIER: com.maplet.app.quicklook
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: QuickLookExtension/Resources/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.quicklook.preview
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PreviewProvider
+          NSExtensionAttributes:
+            QLIsDataBasedPreview: true
+            QLSupportedContentTypes:
+              - com.maplet.mindx
+              - org.xmind.openformat.xmind
+              - org.xmind.open-concept-map
+    entitlements:
+      path: QuickLookExtension/Resources/QuickLook.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+
+  ThumbnailExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: ThumbnailExtension/Sources
+      - path: App/Resources/AppIcon.icns
+    dependencies:
+      - package: MindKit
+        product: MindKit
+    settings:
+      base:
+        PRODUCT_NAME: ThumbnailExtension
+        PRODUCT_BUNDLE_IDENTIFIER: com.maplet.app.thumbnail
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: ThumbnailExtension/Resources/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.quicklook.thumbnail
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ThumbnailProvider
+          NSExtensionAttributes:
+            QLSupportedContentTypes:
+              - com.maplet.mindx
+              - org.xmind.openformat.xmind
+              - org.xmind.open-concept-map
+            QLThumbnailMinimumDimension: 32
+    entitlements:
+      path: ThumbnailExtension/Resources/Thumbnail.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
