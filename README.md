@@ -2,6 +2,15 @@
 
 A lightweight, keyboard-first native macOS mind mapping app.
 
+## Features
+
+- Keyboard-first editing: create sibling and child topics, navigate the map, and reorganize ideas with shortcuts.
+- Multiple map layouts, including balanced trees, organizational charts, and fishbone diagrams.
+- Customize topics with typography, colors, icons, notes, images, relationships, boundaries, and summaries.
+- Organize multiple sheets in a local document; use undo, redo, and automatic recovery.
+- Import Markdown and OPML outlines and supported mind-map formats; export PNG, PDF, SVG, Markdown, and OPML.
+- Optional local MCP access for creating and editing saved maps.
+
 ## Build
 
 Install Xcode and XcodeGen, then run:
