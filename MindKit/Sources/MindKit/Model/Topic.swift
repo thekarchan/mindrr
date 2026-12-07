@@ -202,14 +202,47 @@ public extension Topic {
     ///
     /// Preserving immutability through copy-on-write structural transformation allows
     /// cheap undo snapshots without sacrificing safe multi-threaded rendering.
+    /// Only copies the O(depth) ancestor path to the updated topic, leaving untouched subtrees shared.
     func updatingTopic(withID targetID: UUID, _ transform: (inout Topic) -> Void) -> Topic {
+        updatingTopicIfPresent(withID: targetID, transform) ?? self
+    }
+
+    private func updatingTopicIfPresent(withID targetID: UUID, _ transform: (inout Topic) -> Void) -> Topic? {
         if self.id == targetID {
             var copy = self
             transform(&copy)
             return copy
         }
-        var copy = self
-        copy.children = copy.children.map { $0.updatingTopic(withID: targetID, transform) }
+        for index in children.indices {
+            if let updatedChild = children[index].updatingTopicIfPresent(withID: targetID, transform) {
+                var copy = self
+                copy.children[index] = updatedChild
+                return copy
+            }
+        }
+        return nil
+    }
+
+    /// Updates every topic whose ID is in `targetIDs` in a single pass, copying only modified paths.
+    internal func updatingTopics(withIDs targetIDs: Set<UUID>, _ transform: (inout Topic) -> Void) -> Topic {
+        guard !targetIDs.isEmpty else { return self }
+        return updatingTopicsIfPresent(withIDs: targetIDs, transform) ?? self
+    }
+
+    private func updatingTopicsIfPresent(withIDs targetIDs: Set<UUID>, _ transform: (inout Topic) -> Void) -> Topic? {
+        var copy: Topic?
+        if targetIDs.contains(self.id) {
+            var updated = self
+            transform(&updated)
+            copy = updated
+        }
+        let currentChildren = copy?.children ?? children
+        for index in currentChildren.indices {
+            if let updatedChild = currentChildren[index].updatingTopicsIfPresent(withIDs: targetIDs, transform) {
+                if copy == nil { copy = self }
+                copy!.children[index] = updatedChild
+            }
+        }
         return copy
     }
 }

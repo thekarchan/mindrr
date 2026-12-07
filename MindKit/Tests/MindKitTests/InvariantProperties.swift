@@ -98,6 +98,107 @@ struct InvariantProperties {
         #expect(MindMapRenderer.relationshipGeometry(for: relationship, in: layout) == nil)
     }
 
+    // MARK: - Proven / Verified Invariants
+
+    @Test(arguments: 1...16)
+    func summaryFreeLayoutsAreCollisionFree(seed: Int) {
+        var random = SeededGenerator(state: UInt64(seed &* 131))
+        let tree = makeTree(count: 10 + seed * 3, using: &random)
+        for structure in [Structure.logicRight, .logicBalanced, .orgChart] {
+            let layout = TreeLayout().layout(root: tree, fontSize: 14, measurer: FixedWidthMeasurer(), structure: structure)
+            #expect(CollisionSearch.firstPair(in: layout) == nil)
+        }
+    }
+
+    @Test(arguments: 1...16)
+    func updatingTopicPreservesAllOtherNodes(seed: Int) {
+        var random = SeededGenerator(state: UInt64(seed &* 97))
+        let tree = makeTree(count: 8 + seed * 2, using: &random)
+        let before = treeFacts(tree)
+        let topics = tree.flattened
+        for target in topics {
+            let renamed = RichText("Updated \(target.id.uuidString.prefix(6))")
+            let updated = tree.updatingTopic(withID: target.id) { $0.title = renamed }
+            let after = treeFacts(updated)
+            #expect(after.parents == before.parents)
+            var expectedTitles = before.titles
+            expectedTitles[target.id] = renamed
+            #expect(after.titles == expectedTitles)
+        }
+    }
+
+    @Test(arguments: [Int.min, -100, -1, 0, 1, 6, Int.max])
+    func themeBranchHexIsTotalForAllIndices(index: Int) {
+        for theme in Theme.builtInThemes {
+            #expect(!theme.branchHex(at: index).isEmpty)
+        }
+        let emptyBranches = Theme(branchHexes: [])
+        #expect(emptyBranches.branchHex(at: index) == emptyBranches.textHex)
+    }
+
+    // MARK: - Counterexamples to Implicit Invariants
+
+    @Test func insertingChildDoesNotRejectDuplicateTopicIDs() throws {
+        let child = Topic("Child")
+        let root = Topic("Root", children: [child])
+        let duplicated = try root.insertingChild(child, under: root.id)
+        let layout = TreeLayout().layout(root: duplicated, fontSize: 14, measurer: FixedWidthMeasurer())
+        withKnownIssue("Topic.insertingChild does not enforce unique topic IDs.", isIntermittent: false) {
+            #expect(layout.order.count == Set(layout.order).count)
+        }
+    }
+
+    @Test func markdownHeadingRoundTripFlattensDepthBeyondSix() throws {
+        var current = Topic("Level 7")
+        for depth in stride(from: 6, through: 1, by: -1) {
+            current = Topic("Level \(depth)", children: [current])
+        }
+        let exported = MarkdownFormat.export(topic: current, style: .headings)
+        let imported = try #require(MarkdownFormat.importText(exported))
+        func maxDepth(_ node: Topic) -> Int {
+            1 + (node.children.map(maxDepth).max() ?? 0)
+        }
+        withKnownIssue("Markdown headings clamp at H6, flattening trees deeper than 6 levels.", isIntermittent: false) {
+            #expect(maxDepth(imported) == 7)
+        }
+    }
+
+    @Test func opmlRoundTripCollapsesAdditionalRoots() throws {
+        let sheet = Sheet(
+            title: "Multi",
+            root: Topic("Primary"),
+            additionalRoots: [PositionedTopic(topic: Topic("Floating"), center: CGPoint(x: 200, y: 0))]
+        )
+        let xml = OPMLFormat.export(sheet: sheet)
+        let imported = try OPMLFormat.read(Data(xml.utf8))
+        let importedSheet = try #require(imported.firstSheet)
+        withKnownIssue("OPML import wraps multiple top-level outlines under a synthetic root.", isIntermittent: false) {
+            #expect(importedSheet.additionalRoots.count == 1)
+        }
+    }
+
+    @Test func zipArchiveDropsDirectorySuffixedEntries() throws {
+        let entry = ZipArchive.Entry(path: "folder/", data: Data("ignored".utf8))
+        let archive = try ZipArchive.create(entries: [entry])
+        let decoded = try ZipArchive.readEntries(from: archive)
+        withKnownIssue("ZipArchive.readEntries skips any path ending with '/'.", isIntermittent: false) {
+            #expect(decoded["folder/"] == entry.data)
+        }
+    }
+
+    @Test func layoutDoesNotGuardNaNAdditionalRootCenter() {
+        let floating = Topic("Floating")
+        let sheet = Sheet(
+            root: Topic("Root"),
+            additionalRoots: [PositionedTopic(topic: floating, center: CGPoint(x: CGFloat.nan, y: CGFloat.nan))]
+        )
+        let layout = TreeLayout().layout(sheet: sheet, measurer: FixedWidthMeasurer())
+        let frame = layout.frames[floating.id] ?? .null
+        withKnownIssue("TreeLayout does not reject non-finite additionalRoot centers.", isIntermittent: false) {
+            #expect(frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite && frame.size.height.isFinite)
+        }
+    }
+
     private func makeTree(count: Int, using random: inout SeededGenerator) -> Topic {
         var children = Array(repeating: [Int](), count: count)
         for index in 1..<count {

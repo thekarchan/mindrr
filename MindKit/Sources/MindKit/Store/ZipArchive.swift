@@ -158,12 +158,15 @@ public enum ZipArchive {
             throw Error.invalidArchive("Data too small to be a valid ZIP archive (\(data.count) bytes)")
         }
 
+        let base = data.startIndex
+        let count = data.count
+
         // Locate End of Central Directory record by scanning backwards from EOF
         var eocdOffset: Int?
-        let maxSearchLength = min(data.count, 65535 + 22)
-        let searchStart = data.count - maxSearchLength
-        for i in stride(from: data.count - 22, through: searchStart, by: -1) {
-            if data[i] == 0x50 && data[i + 1] == 0x4B && data[i + 2] == 0x05 && data[i + 3] == 0x06 {
+        let maxSearchLength = min(count, 65535 + 22)
+        let searchStart = count - maxSearchLength
+        for i in stride(from: count - 22, through: searchStart, by: -1) {
+            if data[base + i] == 0x50 && data[base + i + 1] == 0x4B && data[base + i + 2] == 0x05 && data[base + i + 3] == 0x06 {
                 eocdOffset = i
                 break
             }
@@ -209,7 +212,7 @@ public enum ZipArchive {
                 throw Error.invalidArchive("Unexpected EOF reading file name")
             }
 
-            let nameData = data.subdata(in: fileNameStart..<(fileNameStart + fileNameLength))
+            let nameData = data[(base + fileNameStart)..<(base + fileNameStart + fileNameLength)]
             let path = String(decoding: nameData, as: UTF8.self)
 
             cursor += 46 + fileNameLength + extraLength + commentLength
@@ -240,7 +243,7 @@ public enum ZipArchive {
                 throw Error.invalidArchive("Compressed data out of range for '\(path)'")
             }
 
-            let rawData = data.subdata(in: dataStart..<(dataStart + compressedSize))
+            let rawData = data[(base + dataStart)..<(base + dataStart + compressedSize)]
             let unpackedData: Data
 
             switch methodRaw {
@@ -392,14 +395,20 @@ private extension Data {
     }
 
     func readUInt16(at offset: Int) -> UInt16 {
-        subdata(in: offset..<(offset + 2)).withUnsafeBytes {
-            $0.load(as: UInt16.self).littleEndian
+        withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b0 = UInt16(raw[offset])
+            let b1 = UInt16(raw[offset + 1]) << 8
+            return b0 | b1
         }
     }
 
     func readUInt32(at offset: Int) -> UInt32 {
-        subdata(in: offset..<(offset + 4)).withUnsafeBytes {
-            $0.load(as: UInt32.self).littleEndian
+        withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b0 = UInt32(raw[offset])
+            let b1 = UInt32(raw[offset + 1]) << 8
+            let b2 = UInt32(raw[offset + 2]) << 16
+            let b3 = UInt32(raw[offset + 3]) << 24
+            return b0 | b1 | b2 | b3
         }
     }
 }

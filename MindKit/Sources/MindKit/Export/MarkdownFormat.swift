@@ -76,75 +76,60 @@ public enum MarkdownFormat {
         }
     }
 
-    private static func parseHeadings(_ lines: [String]) -> Topic? {
-        struct HeadingEntry {
-            let level: Int
-            let title: String
-            var notes: [String]
-        }
+    private struct OutlineEntry {
+        let level: Int
+        let title: String
+        var notes: [String]
+    }
 
-        var entries: [HeadingEntry] = []
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { continue }
-
-            if trimmed.hasPrefix("#") {
-                let hashes = trimmed.prefix(while: { $0 == "#" }).count
-                let title = trimmed.dropFirst(hashes).trimmingCharacters(in: .whitespaces)
-                entries.append(HeadingEntry(level: hashes, title: title, notes: []))
-            } else if !entries.isEmpty {
-                entries[entries.count - 1].notes.append(line)
-            }
-        }
-
+    private static func buildTree(from entries: [OutlineEntry]) -> Topic? {
         guard let first = entries.first else { return nil }
         var root = Topic(first.title)
-        if !first.notes.isEmpty {
-            root.note = first.notes.joined(separator: "\n")
-        }
-
+        if !first.notes.isEmpty { root.note = first.notes.joined(separator: "\n") }
         var stack: [(node: Topic, level: Int)] = [(root, first.level)]
 
         for entry in entries.dropFirst() {
             var node = Topic(entry.title)
-            if !entry.notes.isEmpty {
-                node.note = entry.notes.joined(separator: "\n")
-            }
-
+            if !entry.notes.isEmpty { node.note = entry.notes.joined(separator: "\n") }
             while stack.count > 1 && stack.last!.level >= entry.level {
                 let popped = stack.removeLast().node
                 stack[stack.count - 1].node.children.append(popped)
             }
-
             if entry.level > stack.last!.level {
                 stack.append((node, entry.level))
             } else {
                 stack[stack.count - 1].node.children.append(node)
             }
         }
-
         while stack.count > 1 {
             let popped = stack.removeLast().node
             stack[stack.count - 1].node.children.append(popped)
         }
-
         return stack.first?.node
     }
 
-    private static func parseList(_ lines: [String]) -> Topic? {
-        struct ListEntry {
-            let indent: Int
-            let title: String
-            var notes: [String]
-        }
-
-        var entries: [ListEntry] = []
+    private static func parseHeadings(_ lines: [String]) -> Topic? {
+        var entries: [OutlineEntry] = []
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
+            if trimmed.hasPrefix("#") {
+                let hashes = trimmed.prefix(while: { $0 == "#" }).count
+                let title = trimmed.dropFirst(hashes).trimmingCharacters(in: .whitespaces)
+                entries.append(OutlineEntry(level: hashes, title: title, notes: []))
+            } else if !entries.isEmpty {
+                entries[entries.count - 1].notes.append(line)
+            }
+        }
+        return buildTree(from: entries)
+    }
 
-            let isBullet = trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ")
-            if isBullet {
+    private static func parseList(_ lines: [String]) -> Topic? {
+        var entries: [OutlineEntry] = []
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
                 var indentCount = 0
                 for ch in line {
                     if ch == " " { indentCount += 1 }
@@ -152,43 +137,11 @@ public enum MarkdownFormat {
                     else { break }
                 }
                 let title = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                entries.append(ListEntry(indent: indentCount, title: title, notes: []))
+                entries.append(OutlineEntry(level: indentCount, title: title, notes: []))
             } else if !entries.isEmpty {
-                entries[entries.count - 1].notes.append(line.trimmingCharacters(in: .whitespaces))
+                entries[entries.count - 1].notes.append(trimmed)
             }
         }
-
-        guard let first = entries.first else { return nil }
-        var root = Topic(first.title)
-        if !first.notes.isEmpty {
-            root.note = first.notes.joined(separator: "\n")
-        }
-
-        var stack: [(node: Topic, indent: Int)] = [(root, first.indent)]
-
-        for entry in entries.dropFirst() {
-            var node = Topic(entry.title)
-            if !entry.notes.isEmpty {
-                node.note = entry.notes.joined(separator: "\n")
-            }
-
-            while stack.count > 1 && stack.last!.indent >= entry.indent {
-                let popped = stack.removeLast().node
-                stack[stack.count - 1].node.children.append(popped)
-            }
-
-            if entry.indent > stack.last!.indent {
-                stack.append((node, entry.indent))
-            } else {
-                stack[stack.count - 1].node.children.append(node)
-            }
-        }
-
-        while stack.count > 1 {
-            let popped = stack.removeLast().node
-            stack[stack.count - 1].node.children.append(popped)
-        }
-
-        return stack.first?.node
+        return buildTree(from: entries)
     }
 }

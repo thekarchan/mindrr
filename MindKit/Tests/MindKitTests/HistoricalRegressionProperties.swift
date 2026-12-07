@@ -89,4 +89,73 @@ struct HistoricalRegressionProperties {
         #expect(sheet.summaryTopicIDs(for: [root.id, other.id, missing]) == nil)
         #expect(sheet.summaryTopicIDs(for: [branches[0].id, other.children[0].id]) == nil)
     }
+
+    // Trailing-newline regression: Core Text drops a trailing empty line unless preserved.
+    @Test(arguments: [1, 2, 3])
+    func trailingNewlinesIncreaseMeasuredHeight(newlines: Int) {
+        let base = "Topic"
+        let withNewlines = base + String(repeating: "\n", count: newlines)
+        for measurer in [FixedWidthMeasurer() as TextMeasuring, CoreTextMeasurer() as TextMeasuring] {
+            let single = measurer.measure(RichText(base), fontSize: 14, maxWidth: 240)
+            let multi = measurer.measure(RichText(withNewlines), fontSize: 14, maxWidth: 240)
+            #expect(multi.height > single.height)
+        }
+    }
+
+    // Marker slot exclusivity regression: toggling any marker never leaves two markers in the same slot.
+    @Test(arguments: 1...16)
+    func markerTogglePreservesSlotExclusivity(seed: Int) {
+        var random = SeededGenerator(state: UInt64(seed))
+        let children = (0..<8).map { i -> Topic in
+            var t = Topic("Child \(i)")
+            if Bool.random(using: &random) { t.markers.append(.priority(Int.random(in: 1...7, using: &random))) }
+            if Bool.random(using: &random) { t.markers.append(.progress(Int.random(in: 0...8, using: &random))) }
+            if Bool.random(using: &random) { t.markers.append(.flag) }
+            return t
+        }
+        var sheet = Sheet(root: Topic("Root", children: children))
+        let selected = Set(children.filter { _ in Bool.random(using: &random) }.map { $0.id })
+        let candidate: Marker = [.priority(2), .progress(5), .flag, .star][seed % 4]
+        sheet.toggleMarker(candidate, on: selected)
+        for topic in sheet.root.flattened {
+            for i in topic.markers.indices {
+                for j in topic.markers.indices where j > i {
+                    #expect(!topic.markers[i].sharesSlot(with: topic.markers[j]))
+                }
+            }
+        }
+    }
+
+    // ZIP slice & size-limit regression: non-zero Data slices decode identically and respect bounds.
+    @Test(arguments: [1, 7, 32])
+    func zipSliceAndSizeLimitsPreserveIntegrity(prefixBytes: Int) throws {
+        let payload = Data(repeating: 0x41, count: 256)
+        let archive = try ZipArchive.create(entries: [
+            ZipArchive.Entry(path: "a.txt", data: payload),
+            ZipArchive.Entry(path: "b.txt", data: Data("hello".utf8))
+        ])
+        let padded = Data(repeating: 0xFF, count: prefixBytes) + archive
+        let slice = padded[prefixBytes...]
+        #expect(slice.startIndex == prefixBytes)
+        let decoded = try ZipArchive.readEntries(from: slice)
+        #expect(decoded["a.txt"] == payload)
+        #expect(decoded["b.txt"] == Data("hello".utf8))
+        #expect(throws: ZipArchive.Error.self) {
+            _ = try ZipArchive.readEntries(from: slice, maximumEntryBytes: 100)
+        }
+        #expect(throws: ZipArchive.Error.self) {
+            _ = try ZipArchive.readEntries(from: slice, maximumTotalBytes: 256)
+        }
+    }
+
+    // Importer security regression: OPML rejects unsafe URL schemes while accepting http/https.
+    @Test(arguments: ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"])
+    func opmlRejectsUnsafeLinks(unsafeURL: String) throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <opml version="2.0"><body><outline text="Root" url="\(unsafeURL)" /></body></opml>
+        """
+        let doc = try OPMLFormat.read(Data(xml.utf8))
+        #expect(doc.firstSheet?.root.link == nil)
+    }
 }

@@ -1323,6 +1323,3 @@ final class StyleInspectorView: NSView {
         return field
     }
 }
-
-/// Backwards compatibility alias
-typealias StyleInspectorController = StyleInspectorView

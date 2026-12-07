@@ -55,9 +55,126 @@ public struct TopicDropTargets {
         let isBefore: Bool
     }
 
-    private let nodes: [Node]
-    private let gaps: [Gap]
-    private let laneEdges: [LaneEdge]
+    private struct IndexedRect<Payload> {
+        let index: Int
+        let rect: CGRect
+        let payload: Payload
+    }
+
+    private struct RectBVH<Payload> {
+        private struct Bounds {
+            let minX: CGFloat
+            let minY: CGFloat
+            let maxX: CGFloat
+            let maxY: CGFloat
+
+            init(_ rect: CGRect) {
+                minX = rect.minX; minY = rect.minY; maxX = rect.maxX; maxY = rect.maxY
+            }
+
+            init(_ a: Bounds, _ b: Bounds) {
+                minX = min(a.minX, b.minX); minY = min(a.minY, b.minY)
+                maxX = max(a.maxX, b.maxX); maxY = max(a.maxY, b.maxY)
+            }
+
+            var isFinite: Bool { minX.isFinite && minY.isFinite && maxX.isFinite && maxY.isFinite }
+
+            func contains(_ point: CGPoint, padX: CGFloat, padY: CGFloat) -> Bool {
+                point.x >= minX - padX && point.x <= maxX + padX
+                    && point.y >= minY - padY && point.y <= maxY + padY
+            }
+        }
+
+        private struct Branch {
+            indirect enum Contents {
+                case leaf(ArraySlice<IndexedRect<Payload>>)
+                case split(Branch, Branch)
+            }
+
+            let bounds: Bounds
+            let minIndex: Int
+            let contents: Contents
+
+            init(_ entries: ArraySlice<IndexedRect<Payload>>, first: IndexedRect<Payload>) {
+                if entries.count <= 8 {
+                    bounds = entries.dropFirst().reduce(Bounds(first.rect)) { Bounds($0, Bounds($1.rect)) }
+                    minIndex = entries.reduce(first.index) { min($0, $1.index) }
+                    contents = .leaf(entries)
+                } else {
+                    let mid = entries.startIndex + entries.count / 2
+                    let left = Branch(entries[..<mid], first: first)
+                    let right = Branch(entries[mid...], first: entries[mid])
+                    bounds = Bounds(left.bounds, right.bounds)
+                    minIndex = min(left.minIndex, right.minIndex)
+                    contents = left.minIndex < right.minIndex ? .split(left, right) : .split(right, left)
+                }
+            }
+
+            func firstContaining(_ point: CGPoint, best: inout IndexedRect<Payload>?) {
+                if let best, minIndex >= best.index { return }
+                guard bounds.contains(point, padX: 0, padY: 0) else { return }
+                switch contents {
+                case .leaf(let entries):
+                    for entry in entries {
+                        if let best, entry.index >= best.index { continue }
+                        if entry.rect.contains(point) { best = entry }
+                    }
+                case .split(let a, let b):
+                    a.firstContaining(point, best: &best)
+                    b.firstContaining(point, best: &best)
+                }
+            }
+
+            func visitNear(_ point: CGPoint, padX: CGFloat, padY: CGFloat, body: (IndexedRect<Payload>) -> Void) {
+                guard bounds.contains(point, padX: padX, padY: padY) else { return }
+                switch contents {
+                case .leaf(let entries):
+                    for entry in entries { body(entry) }
+                case .split(let a, let b):
+                    a.visitNear(point, padX: padX, padY: padY, body: body)
+                    b.visitNear(point, padX: padX, padY: padY, body: body)
+                }
+            }
+        }
+
+        private let root: Branch?
+        private let fallback: [IndexedRect<Payload>]
+
+        init(_ items: [(CGRect, Payload)]) {
+            let entries = items.enumerated().map { IndexedRect(index: $0.offset, rect: $0.element.0, payload: $0.element.1) }
+            guard let first = entries.first, entries.allSatisfy({ Bounds($0.rect).isFinite }) else {
+                root = nil
+                fallback = entries
+                return
+            }
+            let overall = entries.dropFirst().reduce(Bounds(first.rect)) { Bounds($0, Bounds($1.rect)) }
+            let useX = overall.maxX - overall.minX >= overall.maxY - overall.minY
+            let sorted = entries.sorted { useX ? $0.rect.midX < $1.rect.midX : $0.rect.midY < $1.rect.midY }
+            root = sorted.first.map { Branch(sorted[...], first: $0) }
+            fallback = []
+        }
+
+        func firstContaining(_ point: CGPoint) -> Payload? {
+            guard let root else {
+                return fallback.first(where: { $0.rect.contains(point) })?.payload
+            }
+            var best: IndexedRect<Payload>?
+            root.firstContaining(point, best: &best)
+            return best?.payload
+        }
+
+        func visitNear(_ point: CGPoint, padX: CGFloat, padY: CGFloat, body: (IndexedRect<Payload>) -> Void) {
+            guard let root else {
+                for entry in fallback { body(entry) }
+                return
+            }
+            root.visitNear(point, padX: padX, padY: padY, body: body)
+        }
+    }
+
+    private let nodeIndex: RectBVH<Node>
+    private let gapIndex: RectBVH<Gap>
+    private let edgeIndex: RectBVH<LaneEdge>
     private let rootID: UUID
     private let horizontal: Bool
 
@@ -65,9 +182,16 @@ public struct TopicDropTargets {
         rootID = sourceTree.id
         let horizontal = layout.structure == .orgChart || layout.structure == .fishbone
         self.horizontal = horizontal
-        let sourceIDs = Set(sourceTree.flattened.map(\.id))
         let dragged = Set(draggedIDs)
-        let descendants = Set(draggedIDs.flatMap { sourceTree.topic(withID: $0)?.flattened.map(\.id) ?? [] })
+        var sourceIDs = Set<UUID>()
+        var descendants = Set<UUID>()
+        func collect(_ topic: Topic, insideDragged: Bool) {
+            sourceIDs.insert(topic.id)
+            let isInside = insideDragged || dragged.contains(topic.id)
+            if isInside { descendants.insert(topic.id) }
+            for child in topic.children { collect(child, insideDragged: isInside) }
+        }
+        collect(sourceTree, insideDragged: false)
 
         var nodes: [Node] = []
         var lanes: [Lane: [Sibling]] = [:]
@@ -115,37 +239,47 @@ public struct TopicDropTargets {
             laneEdges.append(LaneEdge(frame: first.frame, siblingID: first.id, isBefore: true))
             laneEdges.append(LaneEdge(frame: last.frame, siblingID: last.id, isBefore: false))
         }
-        self.nodes = nodes.reversed()
-        self.gaps = gaps
-        self.laneEdges = laneEdges
+        let reversedNodes = Array(nodes.reversed())
+        self.nodeIndex = RectBVH(reversedNodes.map { ($0.frame, $0) })
+        self.gapIndex = RectBVH(gaps.map { ($0.rect, $0) })
+        self.edgeIndex = RectBVH(laneEdges.map { ($0.frame, $0) })
     }
 
     public func hit(at point: CGPoint, zoom: CGFloat) -> Hit {
-        if let node = nodes.first(where: { $0.frame.contains(point) }) {
+        if let node = nodeIndex.firstContaining(point) {
             return hit(on: node, at: point)
         }
 
         let unit = 1 / max(zoom, 0.1)
         let crossMargin = (horizontal ? 16 : 24) * unit
+        let gapPadX = horizontal ? 0 : crossMargin
+        let gapPadY = horizontal ? crossMargin : 0
         var bestGap: Gap?
+        var bestGapIndex = Int.max
         var bestDistance = CGFloat.infinity
-        for gap in gaps {
-            let bounds = gap.rect.insetBy(dx: horizontal ? 0 : -crossMargin, dy: horizontal ? -crossMargin : 0)
-            guard bounds.contains(point) else { continue }
+        gapIndex.visitNear(point, padX: gapPadX + 1, padY: gapPadY + 1) { entry in
+            let gap = entry.payload
+            let bounds = gap.rect.insetBy(dx: -gapPadX, dy: -gapPadY)
+            guard bounds.contains(point) else { return }
             let guideRect = CGRect(origin: gap.guide.start,
                                    size: CGSize(width: gap.guide.end.x - gap.guide.start.x,
                                                 height: gap.guide.end.y - gap.guide.start.y))
             let distance = Self.distanceSquared(from: point, to: guideRect)
-            if distance < bestDistance {
+            if distance < bestDistance || (distance == bestDistance && entry.index < bestGapIndex) {
                 bestGap = gap
+                bestGapIndex = entry.index
                 bestDistance = distance
             }
         }
         if let bestGap { return .target(bestGap.intent, guide: bestGap.guide) }
 
         var bestEdge: LaneEdge?
+        var bestEdgeIndex = Int.max
         let edgeReach = 44 * unit
-        for edge in laneEdges {
+        let edgePadX = horizontal ? edgeReach : crossMargin
+        let edgePadY = horizontal ? crossMargin : edgeReach
+        edgeIndex.visitNear(point, padX: edgePadX + 1, padY: edgePadY + 1) { entry in
+            let edge = entry.payload
             let frame = edge.frame
             let end = horizontal
                 ? (edge.isBefore ? frame.minX : frame.maxX)
@@ -156,10 +290,11 @@ public struct TopicDropTargets {
             let crossMin = horizontal ? frame.minY : frame.minX
             let crossMax = horizontal ? frame.maxY : frame.maxX
             guard distance >= 0, distance <= edgeReach,
-                  cross >= crossMin - crossMargin, cross <= crossMax + crossMargin else { continue }
+                  cross >= crossMin - crossMargin, cross <= crossMax + crossMargin else { return }
             let score = Self.distanceSquared(from: point, to: frame)
-            if score < bestDistance {
+            if score < bestDistance || (score == bestDistance && entry.index < bestEdgeIndex) {
                 bestEdge = edge
+                bestEdgeIndex = entry.index
                 bestDistance = score
             }
         }
@@ -169,11 +304,17 @@ public struct TopicDropTargets {
         }
 
         var nearest: Node?
+        var nearestIndex = Int.max
         bestDistance = .infinity
-        for node in nodes where node.frame.insetBy(dx: -24 * unit, dy: -12 * unit).contains(point) {
+        let nodePadX = 24 * unit
+        let nodePadY = 12 * unit
+        nodeIndex.visitNear(point, padX: nodePadX + 1, padY: nodePadY + 1) { entry in
+            let node = entry.payload
+            guard node.frame.insetBy(dx: -nodePadX, dy: -nodePadY).contains(point) else { return }
             let distance = Self.distanceSquared(from: point, to: node.frame)
-            if distance < bestDistance {
+            if distance < bestDistance || (distance == bestDistance && entry.index < nearestIndex) {
                 nearest = node
+                nearestIndex = entry.index
                 bestDistance = distance
             }
         }

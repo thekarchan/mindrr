@@ -241,7 +241,7 @@ public final class CoreTextMeasurer: TextMeasuring {
     private let cacheLimit: Int
     private let fontName: String?
 
-    public init(fontName: String? = nil, cacheLimit: Int = 2048) {
+    public init(fontName: String? = nil, cacheLimit: Int = 16_384) {
         self.fontName = fontName
         self.cacheLimit = cacheLimit
     }

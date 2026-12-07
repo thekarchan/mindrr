@@ -260,7 +260,11 @@ public struct TreeLayout {
 
         result.treePositions = nil
         result.subtreeBounds.removeAll()
-        resolveCollisions(into: &result)
+        // Without summaries, logicRight/logicBalanced/orgChart allocate disjoint cross-axis bands
+        // per subtree, so unique-ID trees are collision-free by construction.
+        if !summaries.isEmpty || structure == .fishbone || result.frames.count != result.order.count {
+            resolveCollisions(into: &result)
+        }
 
         // Collision checks use the full card, while drawing and hit testing use the visible height.
         for (id, height) in result.collapsedSummaryHeights {
@@ -441,10 +445,15 @@ public struct TreeLayout {
         let minRequiredWidth = max(config.minNodeWidth, minimumContentWidth + totalHorizontalPadding)
 
         let targetCustomWidth: CGFloat? = topic.customWidth.map { CGFloat($0) }
-        let titleMaxWidth: CGFloat
+        let textSize: CGSize
         if let targetCustomWidth {
             let availableTextWidth = content.textWidth(in: max(minRequiredWidth, targetCustomWidth), config: config)
-            titleMaxWidth = max(minimumTitleWidth, availableTextWidth)
+            let titleMaxWidth = max(minimumTitleWidth, availableTextWidth)
+            textSize = measurer.measure(
+                topic.styledTitle,
+                fontSize: effectiveFontSize,
+                maxWidth: titleMaxWidth
+            )
         } else {
             let defaultTextMax = content.textWidth(in: config.defaultMaxTopicWidth, config: config)
             let unwrappedSize = measurer.measure(
@@ -453,17 +462,15 @@ public struct TreeLayout {
                 maxWidth: TopicContentLayout.unwrappedTitleWidth
             )
             if unwrappedSize.width > defaultTextMax {
-                titleMaxWidth = defaultTextMax
+                textSize = measurer.measure(
+                    topic.styledTitle,
+                    fontSize: effectiveFontSize,
+                    maxWidth: defaultTextMax
+                )
             } else {
-                titleMaxWidth = TopicContentLayout.unwrappedTitleWidth
+                textSize = unwrappedSize
             }
         }
-
-        let textSize = measurer.measure(
-            topic.styledTitle,
-            fontSize: effectiveFontSize,
-            maxWidth: titleMaxWidth
-        )
 
         let preferredNoteWidth: CGFloat
         if let targetCustomWidth {

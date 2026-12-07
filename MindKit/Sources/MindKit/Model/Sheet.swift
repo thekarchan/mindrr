@@ -647,16 +647,35 @@ public struct Sheet: Codable, Identifiable, Hashable, Sendable {
     /// Applies a mark consistently to the selection, or removes it when every selected topic has it.
     /// Changing priority or progress replaces the previous value in that category.
     public mutating func toggleMarker(_ marker: Marker, on topicIDs: Set<UUID>) {
-        let topics = topicIDs.compactMap { topic(withID: $0) }
-        let shouldRemove = topics.allSatisfy { $0.markers.contains(marker) }
-        for t in topics {
-            updateTopic(withID: t.id) { top in
-                let index = top.markers.firstIndex { $0.sharesSlot(with: marker) }
-                top.markers.removeAll { $0.sharesSlot(with: marker) }
-                if !shouldRemove {
-                    top.markers.insert(marker, at: index ?? top.markers.endIndex)
-                }
+        guard !topicIDs.isEmpty else { return }
+        var matchedCount = 0
+        var allHaveMarker = true
+        func inspect(_ node: Topic) {
+            if topicIDs.contains(node.id) {
+                matchedCount += 1
+                if !node.markers.contains(marker) { allHaveMarker = false }
             }
+            for child in node.children { inspect(child) }
+        }
+        inspect(root)
+        for additional in additionalRoots { inspect(additional.topic) }
+        for summary in summaries { inspect(summary.summaryTopic) }
+        guard matchedCount > 0 else { return }
+
+        let shouldRemove = allHaveMarker
+        let apply: (inout Topic) -> Void = { top in
+            let index = top.markers.firstIndex { $0.sharesSlot(with: marker) }
+            top.markers.removeAll { $0.sharesSlot(with: marker) }
+            if !shouldRemove {
+                top.markers.insert(marker, at: index ?? top.markers.endIndex)
+            }
+        }
+        root = root.updatingTopics(withIDs: topicIDs, apply)
+        for index in additionalRoots.indices {
+            additionalRoots[index].topic = additionalRoots[index].topic.updatingTopics(withIDs: topicIDs, apply)
+        }
+        for index in summaries.indices {
+            summaries[index].summaryTopic = summaries[index].summaryTopic.updatingTopics(withIDs: topicIDs, apply)
         }
     }
 }
