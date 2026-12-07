@@ -2050,7 +2050,6 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
                 let location = convert(event.locationInWindow, from: nil)
                 if hypot(location.x - pending.startPoint.x, location.y - pending.startPoint.y) <= 4 {
                     selectedTopicIDs = [pending.id]
-                    beginEditingIfTopicHasFilledContent(topicID: pending.id)
                 }
             }
 
@@ -2063,9 +2062,6 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             if hypot(location.x - startPoint.x, location.y - startPoint.y) <= 4 {
                 if clickModifiers.isEmpty {
                     selectedTopicIDs = [id]
-                    if event.clickCount == 1 {
-                        beginEditingIfTopicHasFilledContent(topicID: id)
-                    }
                 }
                 return
             }
@@ -2109,9 +2105,6 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             if hypot(location.x - start.x, location.y - start.y) <= 4 {
                 if clickModifiers.isEmpty {
                     selectedTopicIDs = [primaryID]
-                    if event.clickCount == 1 {
-                        beginEditingIfTopicHasFilledContent(topicID: primaryID)
-                    }
                 }
                 return
             }
@@ -3140,7 +3133,6 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             commitEditing()
         }
         selectTopic(id: targetID)
-        beginEditing(topicID: targetID)
     }
 
     // MARK: - Tree Editing Actions
@@ -4118,13 +4110,6 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             }
             return nil
         }
-    }
-
-    private func beginEditingIfTopicHasFilledContent(topicID: UUID) {
-        guard let topic = sheet.topic(withID: topicID),
-              defaultTitleIfUnmodified(for: topic) == nil,
-              !topic.title.plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        beginEditing(topicID: topicID)
     }
 
     func beginEditing(topicID: UUID) {
