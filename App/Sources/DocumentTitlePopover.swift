@@ -250,9 +250,8 @@ final class DocumentTitlePopover: NSObject, NSPopoverDelegate, NSTextFieldDelega
         didCommit = false
         isChoosingFolder = false
 
-        let stem = document.editableTitleStem
-        initialTitle = stem
-        nameField.stringValue = stem
+        initialTitle = document.currentFileTitleStem
+        nameField.stringValue = document.editableTitleStem
         nameField.placeholderString = MindrrAutosaveFolder.untitledName
 
         rebuildLocations(for: document, preferredSelection: nil)

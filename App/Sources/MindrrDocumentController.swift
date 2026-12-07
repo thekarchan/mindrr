@@ -26,11 +26,14 @@ final class MindrrDocumentController: NSDocumentController {
     func assignUntitledName(to document: MindrrDocument) {
         let displayedNames = Set(documents.compactMap { $0.displayName?.lowercased() })
         let folder = try? MindrrAutosaveFolder.effective()
-        document.displayName = MindrrAutosaveFolder.availableName(startingAt: MindrrAutosaveFolder.untitledName) { name in
+        let untitled = MindrrAutosaveFolder.availableName(startingAt: MindrrAutosaveFolder.untitledName) { name in
             guard !displayedNames.contains(name.lowercased()) else { return false }
             guard let folder else { return true }
             return !folder.hasExistingDocument(named: name)
         }
+        document.usesAutomaticTitle = true
+        document.fallbackUntitledName = untitled
+        document.displayName = untitled
     }
 
     override func beginOpenPanel(
@@ -94,6 +97,7 @@ final class MindrrDocumentController: NSDocumentController {
             guard let mindrr = document as? MindrrDocument else { throw CocoaError(.fileReadUnknown) }
             mindrr.mindDocument = imported.document
             mindrr.resources = imported.resources
+            mindrr.usesAutomaticTitle = false
             mindrr.displayName = url.deletingPathExtension().lastPathComponent
             mindrr.xmindImportNotice = (imported.skippedImages, imported.skippedDetachedBranches)
             mindrr.updateChangeCount(.changeDone)
@@ -112,6 +116,7 @@ final class MindrrDocumentController: NSDocumentController {
         mindrr.mindDocument = try DiagnosticLogStore.shared.track("Open Imported Mind Map") {
             try format.read(from: url)
         }
+        mindrr.usesAutomaticTitle = false
         mindrr.displayName = url.deletingPathExtension().lastPathComponent
         mindrr.updateChangeCount(.changeDone)
         return mindrr

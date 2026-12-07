@@ -27,6 +27,8 @@ final class MindrrDocument: NSDocument {
     private var customFolderAccess: SecurityScopedFolder?
     private var firstSaveCompletions: [(Error?) -> Void] = []
     private var openingLayout: (sheetID: UUID, result: LayoutResult)?
+    var usesAutomaticTitle = false
+    var fallbackUntitledName: String?
 
     override init() {
         // Background document construction is followed by a read that replaces this model.
@@ -130,7 +132,7 @@ final class MindrrDocument: NSDocument {
         panel.isExtensionHidden = false
         panel.directoryURL = UserDefaults.standard.url(forKey: Self.lastSaveFolderKey)
             ?? fileURL?.deletingLastPathComponent()
-        let stem = fileURL?.deletingPathExtension().lastPathComponent ?? displayName ?? defaultDraftName()
+        let stem = editableTitleStem
         panel.nameFieldStringValue = stem + ".\(Self.preferredFileExtension)"
         if #available(macOS 15.0, *) {
             panel.allowedContentTypes = [native, xmind]
@@ -156,6 +158,7 @@ final class MindrrDocument: NSDocument {
                     self.presentError(error)
                 } else {
                     self.isDraft = false
+                    self.usesAutomaticTitle = false
                     self.displayName = nil
                     self.autosaveFolderAccess = nil
                     Self.rememberManualSaveFolder(for: url)
@@ -184,13 +187,52 @@ final class MindrrDocument: NSDocument {
 
     // MARK: - Title & Save Location Popover Support
 
-    var editableTitleStem: String {
+    var centralTopicFilenameStem: String? {
+        guard let sheet = mindDocument.firstSheet else { return nil }
+        let defaults: Set<String> = ["Central Topic", String(localized: "Central Topic")]
+        for topic in sheet.centralTopics {
+            if let stem = DocumentNaming.defaultFilenameStem(
+                fromCentralTopicTitle: topic.title.plain,
+                defaultTitles: defaults
+            ) {
+                return stem
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    func syncAutomaticTitleIfNeeded() {
+        guard usesAutomaticTitle, fileURL == nil || isDraft else { return }
+        let resolved = centralTopicFilenameStem ?? fallbackUntitledName ?? MindrrAutosaveFolder.untitledName
+        if displayName != resolved {
+            displayName = resolved
+            refreshWindowTitles()
+        }
+    }
+
+    var currentFileTitleStem: String {
         if !isDraft, let fileURL {
             return fileURL.deletingPathExtension().lastPathComponent
         }
         let raw = displayName ?? defaultDraftName()
         let ns = raw as NSString
         return Self.nativeFileExtensions.contains(ns.pathExtension.lowercased()) ? ns.deletingPathExtension : raw
+    }
+
+    var editableTitleStem: String {
+        let current = currentFileTitleStem
+        if !isDraft, fileURL != nil {
+            if DocumentNaming.isUntitledStem(current, untitledBase: MindrrAutosaveFolder.untitledName),
+               let centralStem = centralTopicFilenameStem {
+                return centralStem
+            }
+            return current
+        }
+        if usesAutomaticTitle, let centralStem = centralTopicFilenameStem {
+            return centralStem
+        }
+        return current
     }
 
     func currentSaveLocation() -> DocumentSaveLocation {
@@ -267,6 +309,7 @@ final class MindrrDocument: NSDocument {
                 self.autosaveFolderAccess = newAutosaveAccess
                 self.customFolderAccess = newCustomAccess
                 self.isDraft = false
+                self.usesAutomaticTitle = false
                 self.displayName = nil
                 if case .directory = targetLocation {
                     Self.rememberManualSaveFolder(for: destinationURL)
@@ -400,6 +443,7 @@ final class MindrrDocument: NSDocument {
                     self.autosaveFolderAccess = nil
                     self.customFolderAccess = scoped
                     self.isDraft = false
+                    self.usesAutomaticTitle = false
                     self.displayName = nil
                     Self.rememberManualSaveFolder(for: finalURL)
                     self.refreshWindowTitles()
@@ -480,9 +524,11 @@ final class MindrrDocument: NSDocument {
         firstSaveCompletions.append(completion)
         guard firstSaveCompletions.count == 1 else { return }
 
-        let name = (displayName ?? MindrrAutosaveFolder.untitledName) as NSString
+        let preferredName = (usesAutomaticTitle ? centralTopicFilenameStem : nil) ?? displayName ?? MindrrAutosaveFolder.untitledName
+        let name = preferredName as NSString
         let stem = Self.nativeFileExtensions.contains(name.pathExtension.lowercased()) ? name.deletingPathExtension : name as String
         let filename = stem.replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
             .replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         do {
@@ -492,7 +538,9 @@ final class MindrrDocument: NSDocument {
                 if error == nil {
                     self.autosaveFolderAccess = folder
                     self.isDraft = false
+                    self.usesAutomaticTitle = false
                     self.displayName = nil
+                    Task { @MainActor in self.refreshWindowTitles() }
                     NSDocumentController.shared.noteNewRecentDocumentURL(reservation.url)
                 } else {
                     reservation.discardIfEmpty()

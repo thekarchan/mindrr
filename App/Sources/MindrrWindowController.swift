@@ -72,6 +72,7 @@ final class MindrrWindowController: NSWindowController {
             if let idx = doc.mindDocument.sheets.firstIndex(where: { $0.id == updatedSheet.id }) {
                 doc.mindDocument.sheets[idx] = updatedSheet
                 doc.updateChangeCount(.changeDone)
+                doc.syncAutomaticTitleIfNeeded()
             }
             self.updateWindowAppearance(for: updatedSheet.theme)
             self.inspectorView?.update(canvas: self.canvasView)

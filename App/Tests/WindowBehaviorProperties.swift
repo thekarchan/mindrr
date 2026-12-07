@@ -48,4 +48,32 @@ struct WindowBehaviorProperties {
             }
         }
     }
+
+    @Test
+    func centralTopicDefaultFilenameSanitizesAndTruncatesTo32Characters() {
+        #expect(DocumentNaming.defaultFilenameStem(fromCentralTopicTitle: "Central Topic") == nil)
+        #expect(DocumentNaming.defaultFilenameStem(fromCentralTopicTitle: "中心主题", defaultTitles: ["Central Topic", "中心主题"]) == nil)
+        #expect(DocumentNaming.defaultFilenameStem(fromCentralTopicTitle: "   \n  ") == nil)
+
+        #expect(DocumentNaming.defaultFilenameStem(fromCentralTopicTitle: "12-07-会议") == "12-07-会议")
+        #expect(DocumentNaming.defaultFilenameStem(fromCentralTopicTitle: "Q4/Roadmap: Plan\nReview") == "Q4-Roadmap- Plan Review")
+
+        let longChinese = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六"
+        let truncated = DocumentNaming.defaultFilenameStem(fromCentralTopicTitle: longChinese)
+        #expect(truncated?.count == 32)
+        #expect(truncated == String(longChinese.prefix(32)))
+
+        let longASCII = String(repeating: "a", count: 40)
+        #expect(DocumentNaming.defaultFilenameStem(fromCentralTopicTitle: longASCII)?.count == 32)
+    }
+
+    @Test
+    func detectsUntitledFilenameStems() {
+        #expect(DocumentNaming.isUntitledStem("Untitled"))
+        #expect(DocumentNaming.isUntitledStem("Untitled-1"))
+        #expect(DocumentNaming.isUntitledStem("Untitled -1"))
+        #expect(DocumentNaming.isUntitledStem("Untitled 2"))
+        #expect(!DocumentNaming.isUntitledStem("12-07-会议"))
+        #expect(!DocumentNaming.isUntitledStem("Untitled Roadmap"))
+    }
 }
