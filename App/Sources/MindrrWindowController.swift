@@ -1040,7 +1040,9 @@ extension MindrrWindowController: NSToolbarDelegate {
             let initialTitle = (document as? MindrrDocument)?.displayName ?? window?.title ?? ""
             view.update(title: initialTitle, isEdited: window?.isDocumentEdited ?? false)
             item.view = view
-            titleToolbarView = view
+            if flag {
+                titleToolbarView = view
+            }
             return item
 
         case Self.relationshipItem:

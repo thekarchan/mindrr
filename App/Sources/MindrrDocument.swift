@@ -43,9 +43,10 @@ final class MindrrDocument: NSDocument {
 
     override var displayName: String! {
         get {
-            let name = super.displayName
-            guard !isDraft, let fileURL, name == fileURL.lastPathComponent else { return name }
-            return fileURL.deletingPathExtension().lastPathComponent
+            if !isDraft, let fileURL {
+                return fileURL.deletingPathExtension().lastPathComponent
+            }
+            return super.displayName
         }
         set { super.displayName = newValue }
     }
@@ -159,9 +160,10 @@ final class MindrrDocument: NSDocument {
                 } else {
                     self.isDraft = false
                     self.usesAutomaticTitle = false
-                    self.displayName = nil
+                    self.displayName = url.deletingPathExtension().lastPathComponent
                     self.autosaveFolderAccess = nil
                     Self.rememberManualSaveFolder(for: url)
+                    Task { @MainActor in self.refreshWindowTitles() }
                     NSDocumentController.shared.noteNewRecentDocumentURL(url)
                 }
             }
@@ -310,7 +312,7 @@ final class MindrrDocument: NSDocument {
                 self.customFolderAccess = newCustomAccess
                 self.isDraft = false
                 self.usesAutomaticTitle = false
-                self.displayName = nil
+                self.displayName = destinationURL.deletingPathExtension().lastPathComponent
                 if case .directory = targetLocation {
                     Self.rememberManualSaveFolder(for: destinationURL)
                 }
@@ -444,7 +446,7 @@ final class MindrrDocument: NSDocument {
                     self.customFolderAccess = scoped
                     self.isDraft = false
                     self.usesAutomaticTitle = false
-                    self.displayName = nil
+                    self.displayName = finalURL.deletingPathExtension().lastPathComponent
                     Self.rememberManualSaveFolder(for: finalURL)
                     self.refreshWindowTitles()
                     NSDocumentController.shared.noteNewRecentDocumentURL(finalURL)
@@ -539,7 +541,7 @@ final class MindrrDocument: NSDocument {
                     self.autosaveFolderAccess = folder
                     self.isDraft = false
                     self.usesAutomaticTitle = false
-                    self.displayName = nil
+                    self.displayName = reservation.url.deletingPathExtension().lastPathComponent
                     Task { @MainActor in self.refreshWindowTitles() }
                     NSDocumentController.shared.noteNewRecentDocumentURL(reservation.url)
                 } else {
@@ -678,7 +680,7 @@ final class MindrrDocument: NSDocument {
     @MainActor
     private func customAccessCleanup(destinationURL: URL, customAccess: SecurityScopedFolder?, rememberManualFolder: Bool) {
         self.customFolderAccess = customAccess
-        self.displayName = nil
+        self.displayName = destinationURL.deletingPathExtension().lastPathComponent
         Self.unhideFileExtension(at: destinationURL)
         if rememberManualFolder {
             Self.rememberManualSaveFolder(for: destinationURL)
