@@ -27,6 +27,9 @@ final class MindrrDocument: NSDocument {
     private var customFolderAccess: SecurityScopedFolder?
     private var firstSaveCompletions: [(Error?) -> Void] = []
     private var openingLayout: (sheetID: UUID, result: LayoutResult)?
+    private(set) var isFreshUntitledCanvas = false
+    private(set) var hasUserModifications = false
+    private var isApplyingTitleLocationSave = false
     var usesAutomaticTitle = false
     var fallbackUntitledName: String?
 
@@ -65,9 +68,45 @@ final class MindrrDocument: NSDocument {
     override func makeWindowControllers() {
         let controller = MindrrWindowController(document: self)
         addWindowController(controller)
+        indexInSpotlightIfNeeded()
+    }
+
+    func indexInSpotlightIfNeeded() {
         if let fileURL, !isDraft {
             SpotlightIndexer.shared.index(document: mindDocument, at: fileURL)
         }
+    }
+
+    func markAsFreshUntitledCanvas() {
+        isFreshUntitledCanvas = true
+        hasUserModifications = false
+    }
+
+    func markAsUserContent() {
+        isFreshUntitledCanvas = false
+        hasUserModifications = true
+    }
+
+    func activeWindowState(isReservedForOpening: Bool = false) -> ActiveDocumentWindowState {
+        ActiveDocumentWindowState(
+            isFreshUntitledCanvas: isFreshUntitledCanvas,
+            hasFileURL: fileURL != nil,
+            isDraft: isDraft,
+            isDocumentEdited: isDocumentEdited,
+            hasUnautosavedChanges: hasUnautosavedChanges,
+            hasUserModifications: hasUserModifications
+                || manualSavePanel != nil
+                || isApplyingTitleLocationSave
+                || !firstSaveCompletions.isEmpty,
+            isReservedForOpening: isReservedForOpening
+        )
+    }
+
+    override func updateChangeCount(_ change: NSDocument.ChangeType) {
+        if change != .changeCleared {
+            hasUserModifications = true
+        }
+        super.updateChangeCount(change)
     }
 
     override func showWindows() {
@@ -159,6 +198,7 @@ final class MindrrDocument: NSDocument {
                     self.presentError(error)
                 } else {
                     self.isDraft = false
+                    self.isFreshUntitledCanvas = false
                     self.usesAutomaticTitle = false
                     self.displayName = url.deletingPathExtension().lastPathComponent
                     self.autosaveFolderAccess = nil
@@ -293,7 +333,9 @@ final class MindrrDocument: NSDocument {
                 presentExistingFileAlert(filename: destinationURL.lastPathComponent, in: window)
                 return
             }
+            isApplyingTitleLocationSave = true
             save(to: destinationURL, ofType: Self.nativeFileType, for: .saveAsOperation) { error in
+                self.isApplyingTitleLocationSave = false
                 if let error {
                     if Self.isPermissionDenied(error) {
                         self.requestFolderAccessAndApply(
@@ -311,6 +353,7 @@ final class MindrrDocument: NSDocument {
                 self.autosaveFolderAccess = newAutosaveAccess
                 self.customFolderAccess = newCustomAccess
                 self.isDraft = false
+                self.isFreshUntitledCanvas = false
                 self.usesAutomaticTitle = false
                 self.displayName = destinationURL.deletingPathExtension().lastPathComponent
                 if case .directory = targetLocation {
@@ -437,7 +480,9 @@ final class MindrrDocument: NSDocument {
                     return
                 }
                 let type = ext.lowercased() == "xmind" ? Self.xmindFileType : Self.nativeFileType
+                self.isApplyingTitleLocationSave = true
                 self.save(to: finalURL, ofType: type, for: .saveAsOperation) { error in
+                    self.isApplyingTitleLocationSave = false
                     if let error {
                         self.presentError(error)
                         return
@@ -445,6 +490,7 @@ final class MindrrDocument: NSDocument {
                     self.autosaveFolderAccess = nil
                     self.customFolderAccess = scoped
                     self.isDraft = false
+                    self.isFreshUntitledCanvas = false
                     self.usesAutomaticTitle = false
                     self.displayName = finalURL.deletingPathExtension().lastPathComponent
                     Self.rememberManualSaveFolder(for: finalURL)
@@ -516,7 +562,7 @@ final class MindrrDocument: NSDocument {
         }
     }
 
-    private func commitInlineEdits() {
+    func commitInlineEdits() {
         for controller in windowControllers {
             (controller as? MindrrWindowController)?.canvasView?.commitPendingEdits()
         }
@@ -540,6 +586,7 @@ final class MindrrDocument: NSDocument {
                 if error == nil {
                     self.autosaveFolderAccess = folder
                     self.isDraft = false
+                    self.isFreshUntitledCanvas = false
                     self.usesAutomaticTitle = false
                     self.displayName = reservation.url.deletingPathExtension().lastPathComponent
                     Task { @MainActor in self.refreshWindowTitles() }
@@ -576,6 +623,7 @@ final class MindrrDocument: NSDocument {
     // MARK: - Serialization
 
     override func read(from url: URL, ofType typeName: String) throws {
+        isFreshUntitledCanvas = false
         let isXMind = Self.xmindFileTypes.contains(typeName) || url.pathExtension.lowercased() == "xmind"
         try DiagnosticLogStore.shared.track(isXMind ? "Open XMind" : "Open Mindrr Document") {
             try super.read(from: url, ofType: typeName)
@@ -613,6 +661,7 @@ final class MindrrDocument: NSDocument {
     }
 
     override func read(from data: Data, ofType typeName: String) throws {
+        isFreshUntitledCanvas = false
         if Self.xmindFileTypes.contains(typeName) || fileURL?.pathExtension.lowercased() == "xmind" {
             let imported = try XMindFormat.readWithReport(archiveData: data)
             self.mindDocument = imported.document

@@ -76,4 +76,183 @@ struct WindowBehaviorProperties {
         #expect(!DocumentNaming.isUntitledStem("12-07-会议"))
         #expect(!DocumentNaming.isUntitledStem("Untitled Roadmap"))
     }
+
+    @Test
+    func openPolicyReplacesOnlyUntouchedBlankUntitledWindow() {
+        let pristineUntitled = ActiveDocumentWindowState(
+            isFreshUntitledCanvas: true,
+            hasFileURL: false,
+            isDraft: false,
+            isDocumentEdited: false,
+            hasUnautosavedChanges: false,
+            hasUserModifications: false,
+            isReservedForOpening: false
+        )
+        #expect(DocumentOpenPolicy.target(for: pristineUntitled) == .replaceCurrentWindow)
+        #expect(DocumentOpenPolicy.target(for: nil) == .newStandaloneWindow)
+    }
+
+    @Test
+    func openPolicyOpensNewStandaloneWindowWhenActiveDocumentHasContentOrChanges() {
+        let cases: [ActiveDocumentWindowState] = [
+            // Opened existing saved file (unmodified)
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: false,
+                hasFileURL: true,
+                isDraft: false,
+                isDocumentEdited: false,
+                hasUnautosavedChanges: false,
+                hasUserModifications: false
+            ),
+            // Imported foreign file (no fileURL, marked non-blank/edited)
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: false,
+                hasFileURL: false,
+                isDraft: false,
+                isDocumentEdited: true,
+                hasUnautosavedChanges: true,
+                hasUserModifications: true
+            ),
+            // Document created from Services or AppIntent (no fileURL, not edited, not blank)
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: false,
+                hasFileURL: false,
+                isDraft: false,
+                isDocumentEdited: false,
+                hasUnautosavedChanges: false,
+                hasUserModifications: false
+            ),
+            // Newly created canvas with user edits
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: true,
+                hasFileURL: false,
+                isDraft: false,
+                isDocumentEdited: true,
+                hasUnautosavedChanges: true,
+                hasUserModifications: true
+            ),
+            // Newly created canvas after edits were undone (still modified by user)
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: true,
+                hasFileURL: false,
+                isDraft: false,
+                isDocumentEdited: false,
+                hasUnautosavedChanges: false,
+                hasUserModifications: true
+            ),
+            // Newly created canvas saved to disk without canvas edits
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: true,
+                hasFileURL: true,
+                isDraft: false,
+                isDocumentEdited: false,
+                hasUnautosavedChanges: false,
+                hasUserModifications: false
+            ),
+            // Newly created canvas marked as autosaved draft
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: true,
+                hasFileURL: false,
+                isDraft: true,
+                isDocumentEdited: false,
+                hasUnautosavedChanges: false,
+                hasUserModifications: false
+            ),
+            // Newly created canvas with unautosaved changes
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: true,
+                hasFileURL: false,
+                isDraft: false,
+                isDocumentEdited: false,
+                hasUnautosavedChanges: true,
+                hasUserModifications: false
+            ),
+            // Second file in a simultaneous multi-file open while first already reserved the blank window
+            ActiveDocumentWindowState(
+                isFreshUntitledCanvas: true,
+                hasFileURL: false,
+                isDraft: false,
+                isDocumentEdited: false,
+                hasUnautosavedChanges: false,
+                hasUserModifications: false,
+                isReservedForOpening: true
+            )
+        ]
+
+        for state in cases {
+            #expect(DocumentOpenPolicy.target(for: state) == .newStandaloneWindow)
+        }
+    }
+
+    @Test
+    func openPolicyExhaustiveTruthTable() {
+        for isFresh in [false, true] {
+            for hasFileURL in [false, true] {
+                for isDraft in [false, true] {
+                    for isEdited in [false, true] {
+                        for hasUnautosaved in [false, true] {
+                            for hasUserMods in [false, true] {
+                                for isReserved in [false, true] {
+                                    let state = ActiveDocumentWindowState(
+                                        isFreshUntitledCanvas: isFresh,
+                                        hasFileURL: hasFileURL,
+                                        isDraft: isDraft,
+                                        isDocumentEdited: isEdited,
+                                        hasUnautosavedChanges: hasUnautosaved,
+                                        hasUserModifications: hasUserMods,
+                                        isReservedForOpening: isReserved
+                                    )
+                                    let expected: DocumentOpenTarget = (
+                                        isFresh && !hasFileURL && !isDraft && !isEdited
+                                            && !hasUnautosaved && !hasUserMods && !isReserved
+                                    ) ? .replaceCurrentWindow : .newStandaloneWindow
+                                    #expect(DocumentOpenPolicy.target(for: state) == expected)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    func standaloneWindowFrameCascadesAndStaysInsideVisibleFrame() {
+        let screen = CGRect(x: 0, y: 0, width: 1710, height: 1073)
+
+        // Centered window shifts down-right by step
+        let centered = CGRect(x: 355, y: 279, width: 1000, height: 700)
+        let cascaded = DocumentOpenPolicy.standaloneWindowFrame(
+            windowSize: centered.size,
+            cascadingFrom: centered,
+            in: screen,
+            step: 28
+        )
+        #expect(cascaded == CGRect(x: 383, y: 251, width: 1000, height: 700))
+        #expect(screen.contains(cascaded))
+
+        // Full-height window still shifts horizontally without escaping visibleFrame
+        let fullHeight = CGRect(x: 100, y: 0, width: 1000, height: 1073)
+        let shifted = DocumentOpenPolicy.standaloneWindowFrame(
+            windowSize: fullHeight.size,
+            cascadingFrom: fullHeight,
+            in: screen,
+            step: 28
+        )
+        #expect(shifted.origin.x == 128)
+        #expect(shifted.origin.y == 0)
+        #expect(screen.contains(shifted))
+
+        // Right-edge window shifts left instead of overlapping or going off-screen
+        let rightEdge = CGRect(x: 710, y: 200, width: 1000, height: 700)
+        let shiftedLeft = DocumentOpenPolicy.standaloneWindowFrame(
+            windowSize: rightEdge.size,
+            cascadingFrom: rightEdge,
+            in: screen,
+            step: 28
+        )
+        #expect(shiftedLeft.origin.x == 682)
+        #expect(shiftedLeft.origin.y == 172)
+        #expect(screen.contains(shiftedLeft))
+    }
 }

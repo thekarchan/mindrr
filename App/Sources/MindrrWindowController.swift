@@ -292,6 +292,42 @@ final class MindrrWindowController: NSWindowController {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
+    @MainActor
+    func loadDocumentContent(_ document: MindrrDocument) {
+        documentTitlePopover?.close()
+        let sheet = document.mindDocument.firstSheet ?? Sheet(root: Topic("Central Topic"))
+        let openingLayout = document.takeOpeningLayout(for: sheet.id)
+        canvasView?.loadDocument(sheet: sheet, resources: document.resources, openingLayout: openingLayout)
+        updateWindowAppearance(for: sheet.theme)
+        inspectorView?.update(canvas: canvasView)
+        synchronizeWindowTitleWithDocumentName()
+        refreshDocumentTitle()
+        document.indexInSpotlightIfNeeded()
+    }
+
+    func prepareForStandalonePresentation(cascadingFrom anchorWindow: NSWindow?) {
+        guard let window else { return }
+        window.tabbingMode = .disallowed
+        if let anchorWindow, !anchorWindow.styleMask.contains(.fullScreen) {
+            shouldCascadeWindows = false
+            if let visibleFrame = (anchorWindow.screen ?? window.screen ?? NSScreen.main)?.visibleFrame {
+                let target = DocumentOpenPolicy.standaloneWindowFrame(
+                    windowSize: anchorWindow.frame.size,
+                    cascadingFrom: anchorWindow.frame,
+                    in: visibleFrame
+                )
+                window.setFrame(target, display: false)
+            } else {
+                let nextTopLeft = anchorWindow.cascadeTopLeft(from: .zero)
+                window.cascadeTopLeft(from: nextTopLeft)
+            }
+        }
+    }
+
+    func restoreDefaultTabbingMode() {
+        window?.tabbingMode = .preferred
+    }
+
     func reloadCanvas() {
         guard let doc = document as? MindrrDocument,
               let sheet = doc.mindDocument.sheets.first(where: { $0.id == activeSheet?.id })

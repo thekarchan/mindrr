@@ -6,10 +6,16 @@ import os
 final class MindrrDocumentController: NSDocumentController {
     // AppKit uses the first document controller created as its shared controller.
     static let mindrr = MindrrDocumentController()
+    private struct ReplacementTarget {
+        let document: MindrrDocument
+        let windowController: MindrrWindowController
+    }
+
     private let openingSignpost = OSSignposter(subsystem: Bundle.main.bundleIdentifier ?? "com.maplet.app", category: "DocumentOpening")
     private var pendingDisplayOpens = 0
     private var openingFeedback: DispatchWorkItem?
     private weak var feedbackWindow: MindrrWindowController?
+    private var reservedReplacementDocumentIDs: Set<ObjectIdentifier> = []
 
     static var foreignContentTypes: [UTType] {
         ForeignMindMapFormat.allCases.flatMap {
@@ -34,6 +40,7 @@ final class MindrrDocumentController: NSDocumentController {
         document.usesAutomaticTitle = true
         document.fallbackUntitledName = untitled
         document.displayName = untitled
+        document.markAsFreshUntitledCanvas()
     }
 
     override func beginOpenPanel(
@@ -49,18 +56,160 @@ final class MindrrDocumentController: NSDocumentController {
     override func openDocument(withContentsOf url: URL, display displayDocument: Bool,
                                completionHandler: @escaping (NSDocument?, Bool, Error?) -> Void) {
         let timing = openingSignpost.beginInterval("Open Document", id: openingSignpost.makeSignpostID())
-        if displayDocument { beginOpeningFeedback() }
-        super.openDocument(withContentsOf: url, display: displayDocument) { document, alreadyOpen, error in
-            self.openingSignpost.endInterval("Open Document", timing)
-            if displayDocument { self.endOpeningFeedback() }
-            completionHandler(document, alreadyOpen, error)
+        guard displayDocument else {
+            super.openDocument(withContentsOf: url, display: false) { document, alreadyOpen, error in
+                self.openingSignpost.endInterval("Open Document", timing)
+                completionHandler(document, alreadyOpen, error)
+            }
+            return
+        }
+
+        let replacement = reserveReplacementTargetIfEligible()
+        let anchorWindow = replacement == nil ? activeDocumentWindowController()?.window : nil
+        beginOpeningFeedback()
+
+        super.openDocument(withContentsOf: url, display: false) { document, alreadyOpen, error in
+            let finish: @MainActor () -> Void = {
+                defer {
+                    if let replacement {
+                        self.reservedReplacementDocumentIDs.remove(ObjectIdentifier(replacement.document))
+                    }
+                }
+                self.openingSignpost.endInterval("Open Document", timing)
+                self.endOpeningFeedback()
+
+                guard error == nil, let document else {
+                    completionHandler(document, alreadyOpen, error)
+                    return
+                }
+
+                self.presentOpenedDocument(
+                    document,
+                    sourceURL: url,
+                    alreadyOpen: alreadyOpen,
+                    replacement: replacement,
+                    anchorWindow: anchorWindow
+                )
+                completionHandler(document, alreadyOpen, error)
+            }
+
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(finish)
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated(finish)
+                }
+            }
+        }
+    }
+
+    private func activeDocumentWindowController() -> MindrrWindowController? {
+        if let main = NSApp.mainWindow?.windowController as? MindrrWindowController,
+           main.window?.isVisible == true {
+            return main
+        }
+        for window in NSApp.orderedWindows where window.isVisible && !window.isMiniaturized {
+            if let controller = window.windowController as? MindrrWindowController {
+                return controller
+            }
+        }
+        return nil
+    }
+
+    private func reserveReplacementTargetIfEligible() -> ReplacementTarget? {
+        guard let controller = activeDocumentWindowController(),
+              let document = controller.document as? MindrrDocument else {
+            return nil
+        }
+        document.commitInlineEdits()
+        let identifier = ObjectIdentifier(document)
+        let state = document.activeWindowState(
+            isReservedForOpening: reservedReplacementDocumentIDs.contains(identifier)
+        )
+        guard DocumentOpenPolicy.target(for: state) == .replaceCurrentWindow else {
+            return nil
+        }
+        reservedReplacementDocumentIDs.insert(identifier)
+        return ReplacementTarget(document: document, windowController: controller)
+    }
+
+    private func canStillReplace(_ replacement: ReplacementTarget) -> Bool {
+        let document = replacement.document
+        let controller = replacement.windowController
+        guard documents.contains(where: { $0 === document }),
+              controller.document === document,
+              controller.window != nil else {
+            return false
+        }
+        document.commitInlineEdits()
+        return DocumentOpenPolicy.target(for: document.activeWindowState(isReservedForOpening: false)) == .replaceCurrentWindow
+    }
+
+    @MainActor
+    private func presentOpenedDocument(
+        _ document: NSDocument,
+        sourceURL: URL,
+        alreadyOpen: Bool,
+        replacement: ReplacementTarget?,
+        anchorWindow: NSWindow?
+    ) {
+        if alreadyOpen && !document.windowControllers.isEmpty {
+            if let mindrr = document as? MindrrDocument {
+                mindrr.indexInSpotlightIfNeeded()
+            }
+            document.showWindows()
+            if let replacement,
+               replacement.document !== document,
+               canStillReplace(replacement) {
+                replacement.document.close()
+                document.showWindows()
+            }
+            recordRecentDocument(document, sourceURL: sourceURL)
+            return
+        }
+
+        if let replacement,
+           let mindrr = document as? MindrrDocument,
+           canStillReplace(replacement) {
+            let oldDocument = replacement.document
+            let windowController = replacement.windowController
+            oldDocument.removeWindowController(windowController)
+            mindrr.addWindowController(windowController)
+            windowController.setDocumentEdited(mindrr.isDocumentEdited)
+            oldDocument.close()
+            windowController.loadDocumentContent(mindrr)
+            mindrr.showWindows()
+            recordRecentDocument(mindrr, sourceURL: sourceURL)
+            return
+        }
+
+        let effectiveAnchor = activeDocumentWindowController()?.window ?? anchorWindow
+        document.makeWindowControllers()
+        let newControllers = document.windowControllers.compactMap { $0 as? MindrrWindowController }
+        for controller in newControllers {
+            controller.prepareForStandalonePresentation(cascadingFrom: effectiveAnchor)
+        }
+        document.showWindows()
+        DispatchQueue.main.async {
+            for controller in newControllers {
+                controller.restoreDefaultTabbingMode()
+            }
+        }
+        recordRecentDocument(document, sourceURL: sourceURL)
+    }
+
+    private func recordRecentDocument(_ document: NSDocument, sourceURL: URL) {
+        if document.fileURL != nil {
+            noteNewRecentDocument(document)
+        } else {
+            noteNewRecentDocumentURL(sourceURL)
         }
     }
 
     private func beginOpeningFeedback() {
         pendingDisplayOpens += 1
         guard pendingDisplayOpens == 1 else { return }
-        feedbackWindow = NSApp.mainWindow?.windowController as? MindrrWindowController
+        feedbackWindow = activeDocumentWindowController()
         let work = DispatchWorkItem { [weak self] in self?.feedbackWindow?.setOpeningDocument(true) }
         openingFeedback = work
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180), execute: work)
@@ -100,6 +249,7 @@ final class MindrrDocumentController: NSDocumentController {
             mindrr.usesAutomaticTitle = false
             mindrr.displayName = url.deletingPathExtension().lastPathComponent
             mindrr.xmindImportNotice = (imported.skippedImages, imported.skippedDetachedBranches)
+            mindrr.markAsUserContent()
             mindrr.updateChangeCount(.changeDone)
             SpotlightIndexer.shared.index(document: imported.document, at: url)
             return mindrr
@@ -118,6 +268,7 @@ final class MindrrDocumentController: NSDocumentController {
         }
         mindrr.usesAutomaticTitle = false
         mindrr.displayName = url.deletingPathExtension().lastPathComponent
+        mindrr.markAsUserContent()
         mindrr.updateChangeCount(.changeDone)
         return mindrr
     }

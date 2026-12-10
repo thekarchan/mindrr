@@ -601,6 +601,59 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         markerPopover?.reloadLanguage()
     }
 
+    func loadDocument(sheet: Sheet, resources: [String: Data], openingLayout: LayoutResult?) {
+        if editingTopicID != nil { endInlineEditing() }
+        if editingRelationshipID != nil { endRelationshipLabelEditing() }
+        notePopover?.close(commit: false)
+        clearMarkerSelection()
+        markerPopover?.close()
+        hideRelationshipOptions()
+
+        dragMode = .none
+        pendingClickTopic = nil
+        hoveredTopicID = nil
+        hoveredNoteDisclosureID = nil
+        hoveredResizeTarget = nil
+        initialRubberbandSelection.removeAll()
+        spaceGesture = .idle
+        revealedTopicID = nil
+        unfoldedSheet = nil
+        expandedNoteIDs.removeAll()
+        selectedRelationshipID = nil
+        connectingRelationshipSourceID = nil
+        connectingCurrentPoint = nil
+        decodedMarkers.removeAll()
+        suppressRepeatedSelectionDelete = false
+
+        self.resources = resources
+        self.sheet = sheet
+        if measuredFontName != sheet.theme.fontName {
+            measuredFontName = sheet.theme.fontName
+            measurer = CoreTextMeasurer(fontName: measuredFontName)
+        }
+        renderer = MindMapRenderer(theme: sheet.theme, config: config, fontName: sheet.theme.fontName, resources: resources)
+        if let openingLayout {
+            layoutResult = openingLayout
+            displayedStructure = sheet.structure
+            drawingSnapshot = renderer.drawingSnapshot(sheet: sheet, layout: openingLayout)
+        } else {
+            layoutResult = .empty
+            displayedStructure = nil
+            rebuildLayout()
+        }
+
+        hasUserAdjustedViewport = false
+        didFit = false
+        selectTopic(id: sheet.root.id)
+        if bounds.width > 1, bounds.height > 1 {
+            didFit = true
+            fitToWindow(userInitiated: false)
+        }
+        canvasOptionsView?.update(sheet: sheet)
+        window?.invalidateCursorRects(for: self)
+        needsDisplay = true
+    }
+
     func update(sheet: Sheet) {
         guard sheet != self.sheet else { return }
         if editingTopicID != nil { endInlineEditing() }
