@@ -172,7 +172,7 @@ public struct MindMapRenderer {
     ) {
         drawBackground(in: ctx)
         drawBranches(topics: topics, layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
-        drawSummaries(sheet: sheet, topics: topics, layout: layout, in: ctx)
+        drawSummaries(sheet: sheet, topics: topics, layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
         let summaryTopicIDs = Set(sheet.summaries.map(\.summaryTopic.id))
         drawNodes(
             topics: topics,
@@ -195,7 +195,13 @@ public struct MindMapRenderer {
 
     // MARK: - Layers
 
-    private func drawSummaries(sheet: Sheet, topics: [UUID: OutlinedTopic], layout: LayoutResult, in ctx: CGContext) {
+    private func drawSummaries(
+        sheet: Sheet,
+        topics: [UUID: OutlinedTopic],
+        layout: LayoutResult,
+        selectedTopicIDs: Set<UUID>,
+        in ctx: CGContext
+    ) {
         guard !sheet.summaries.isEmpty else { return }
         ctx.saveGState()
         clipOutsideNodes(topics: topics, layout: layout, in: ctx)
@@ -210,7 +216,12 @@ public struct MindMapRenderer {
             guard let bracketRect = layout.summaryBrackets[summary.id],
                   let summaryFrame = layout.frames[summary.summaryTopic.id] else { continue }
 
-            let path = Self.summaryBracketPath(bracketRect: bracketRect, summaryFrame: summaryFrame)
+            let endOutset = selectedTopicIDs.contains(summary.summaryTopic.id) ? BranchGeometry.selectionOutset : 0
+            let path = Self.summaryBracketPath(
+                bracketRect: bracketRect,
+                summaryFrame: summaryFrame,
+                endOutset: endOutset
+            )
             ctx.addPath(path)
             ctx.strokePath()
         }
@@ -220,7 +231,8 @@ public struct MindMapRenderer {
     /// Constructs the curved curly bracket path uniting a group of topics with rounded corners and an elegant center cusp.
     public static func summaryBracketPath(
         bracketRect: CGRect,
-        summaryFrame: CGRect
+        summaryFrame: CGRect,
+        endOutset: CGFloat = 0
     ) -> CGPath {
         let isRight = summaryFrame.minX >= bracketRect.minX
         let x = isRight ? (bracketRect.maxX - 2) : (bracketRect.minX + 2)
@@ -264,9 +276,12 @@ public struct MindMapRenderer {
         path.addLine(to: CGPoint(x: x - hookLength, y: bottom))
 
         // 5. Connector from cusp to summary topic (inset by 1pt for the 2pt round line cap)
-        let targetX = isRight ? (summaryFrame.minX - 1) : (summaryFrame.maxX + 1)
-        path.move(to: CGPoint(x: x + cuspW, y: midY))
-        path.addLine(to: CGPoint(x: targetX, y: midY))
+        let cuspX = x + cuspW
+        let targetX = isRight ? (summaryFrame.minX - endOutset - 1) : (summaryFrame.maxX + endOutset + 1)
+        if isRight ? (targetX > cuspX) : (targetX < cuspX) {
+            path.move(to: CGPoint(x: cuspX, y: midY))
+            path.addLine(to: CGPoint(x: targetX, y: midY))
+        }
 
         return path
     }

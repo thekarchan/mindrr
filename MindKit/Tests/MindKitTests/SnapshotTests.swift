@@ -376,6 +376,92 @@ final class SnapshotTests: XCTestCase {
         try png.write(to: artifactsDirectory.appendingPathComponent("branch-topic-joins.png"))
     }
 
+    func testSummaryBracketEndsAtTheSelectedTopicOutline() throws {
+        let scale: CGFloat = 4
+        let backgroundRGB = [244, 247, 244] // Theme.forest #F4F7F4
+        let accentRGB = [45, 106, 79]       // Theme.forest #2D6A4F
+
+        func pixel(in bitmap: CGImage, layout: LayoutResult, x: CGFloat, y: CGFloat) throws -> [Int] {
+            let pixels = try XCTUnwrap(bitmap.dataProvider?.data) as Data
+            let column = Int((x - layout.bounds.minX) * scale)
+            let row = Int((y - layout.bounds.minY) * scale)
+            let index = row * bitmap.bytesPerRow + column * 4
+            return pixels[index..<index + 3].map(Int.init)
+        }
+
+        // 1. Right-side summary (logicRight)
+        let first = Topic("Topic")
+        let second = Topic("Topic")
+        let root = Topic("Central Topic", children: [first, second])
+        let rightSummaryTopic = Topic("Summary")
+        let rightSummary = Summary(topicIDs: [first.id, second.id], summaryTopic: rightSummaryTopic)
+        let rightSheet = Sheet(theme: .forest, root: root, summaries: [rightSummary])
+        let rightLayout = TreeLayout().layout(sheet: rightSheet, measurer: CoreTextMeasurer())
+        let rightFrame = try XCTUnwrap(rightLayout.frame(of: rightSummaryTopic.id))
+        let rightBracket = try XCTUnwrap(rightLayout.summaryBrackets[rightSummary.id])
+        XCTAssertGreaterThan(rightFrame.minX, rightBracket.maxX)
+
+        let rightSelected = try XCTUnwrap(BitmapRenderer.image(
+            sheet: rightSheet, layout: rightLayout, scale: scale, selectedTopicIDs: [rightSummaryTopic.id]
+        ))
+        // Gap between selection ring and node border stays clear canvas background
+        XCTAssertEqual(try pixel(in: rightSelected, layout: rightLayout, x: rightFrame.minX - 1, y: rightBracket.midY), backgroundRGB)
+        // Selection ring stroke and connector outside the ring are rendered in the accent color
+        XCTAssertEqual(try pixel(in: rightSelected, layout: rightLayout, x: rightFrame.minX - 3, y: rightBracket.midY), accentRGB)
+        XCTAssertEqual(try pixel(in: rightSelected, layout: rightLayout, x: rightFrame.minX - 5, y: rightBracket.midY), accentRGB)
+
+        let rightUnselected = try XCTUnwrap(BitmapRenderer.image(
+            sheet: rightSheet, layout: rightLayout, scale: scale, selectedTopicIDs: []
+        ))
+        XCTAssertEqual(try pixel(in: rightUnselected, layout: rightLayout, x: rightFrame.minX - 1, y: rightBracket.midY), accentRGB)
+
+        let rightPNG = try XCTUnwrap(BitmapRenderer.pngData(
+            sheet: rightSheet, layout: rightLayout, scale: scale, selectedTopicIDs: [rightSummaryTopic.id]
+        ))
+        try rightPNG.write(to: artifactsDirectory.appendingPathComponent("summary-selected-join-right.png"))
+
+        // 2. Left-side summary (logicBalanced)
+        let rightBranch = Topic("Right Topic")
+        let leftSub1 = Topic("Left Sub 1")
+        let leftSub2 = Topic("Left Sub 2")
+        let leftBranch = Topic("Left Topic", children: [leftSub1, leftSub2])
+        let balancedRoot = Topic("Central Topic", children: [rightBranch, leftBranch])
+        let leftSummaryTopic = Topic("Summary")
+        let leftSummary = Summary(topicIDs: [leftSub1.id, leftSub2.id], summaryTopic: leftSummaryTopic)
+        let leftSheet = Sheet(structure: .logicBalanced, theme: .forest, root: balancedRoot, summaries: [leftSummary])
+        let leftLayout = TreeLayout().layout(sheet: leftSheet, measurer: CoreTextMeasurer())
+        let leftFrame = try XCTUnwrap(leftLayout.frame(of: leftSummaryTopic.id))
+        let leftBracket = try XCTUnwrap(leftLayout.summaryBrackets[leftSummary.id])
+        XCTAssertLessThan(leftFrame.maxX, leftBracket.minX)
+
+        let leftSelected = try XCTUnwrap(BitmapRenderer.image(
+            sheet: leftSheet, layout: leftLayout, scale: scale, selectedTopicIDs: [leftSummaryTopic.id]
+        ))
+        XCTAssertEqual(try pixel(in: leftSelected, layout: leftLayout, x: leftFrame.maxX + 1, y: leftBracket.midY), backgroundRGB)
+        XCTAssertEqual(try pixel(in: leftSelected, layout: leftLayout, x: leftFrame.maxX + 3, y: leftBracket.midY), accentRGB)
+        XCTAssertEqual(try pixel(in: leftSelected, layout: leftLayout, x: leftFrame.maxX + 5, y: leftBracket.midY), accentRGB)
+
+        let leftUnselected = try XCTUnwrap(BitmapRenderer.image(
+            sheet: leftSheet, layout: leftLayout, scale: scale, selectedTopicIDs: []
+        ))
+        XCTAssertEqual(try pixel(in: leftUnselected, layout: leftLayout, x: leftFrame.maxX + 1, y: leftBracket.midY), accentRGB)
+
+        let leftPNG = try XCTUnwrap(BitmapRenderer.pngData(
+            sheet: leftSheet, layout: leftLayout, scale: scale, selectedTopicIDs: [leftSummaryTopic.id]
+        ))
+        try leftPNG.write(to: artifactsDirectory.appendingPathComponent("summary-selected-join-left.png"))
+
+        // 3. Degenerate close frame: endOutset never draws a connector backwards past the cusp
+        let tightBracket = CGRect(x: 100, y: 0, width: 12, height: 80)
+        let tightFrame = CGRect(x: 118, y: 20, width: 80, height: 40)
+        let tightPath = MindMapRenderer.summaryBracketPath(
+            bracketRect: tightBracket,
+            summaryFrame: tightFrame,
+            endOutset: BranchGeometry.selectionOutset
+        )
+        XCTAssertLessThanOrEqual(tightPath.boundingBoxOfPath.maxX, tightBracket.maxX - 2 + 6 + 0.01)
+    }
+
     func testDiagonalBranchStrokeStaysOutsideUnfilledTopic() throws {
         for branchStyle in [BranchStyle.straight, .curve] {
             let children = (1...6).map { index in
