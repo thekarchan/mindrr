@@ -4,6 +4,11 @@ import Foundation
 
 /// Positions wrapped glyphs inside a text rectangle using their visible vertical bounds.
 struct CoreTextBlock {
+    struct LineSegment: Equatable {
+        let text: String
+        let italic: Bool
+    }
+
     let firstLineCenterY: CGFloat
     let firstLineTypographicCenterY: CGFloat
     let firstLineBaselineY: CGFloat
@@ -15,6 +20,7 @@ struct CoreTextBlock {
     private let visibleTop: CGFloat
     private let visibleBottom: CGFloat
     private let string: NSString
+    private let originalLength: Int
     private let lines: [CTLine]
     private let lineOrigins: [CGPoint]
 
@@ -44,6 +50,7 @@ struct CoreTextBlock {
         self.lines = lines
         self.lineOrigins = origins
         self.string = nsString
+        self.originalLength = attributed.length
         let originY = rect.midY + (bottom + top) / 2
         self.originY = originY
         visibleTop = max(rect.minY, originY - top)
@@ -79,6 +86,41 @@ struct CoreTextBlock {
             let value = string.substring(with: NSRange(location: range.location, length: range.length))
             let contents = value.trimmingCharacters(in: .newlines)
             body(contents, CGPoint(x: rect.minX + origin.x, y: originY - origin.y + verticalOffset))
+        }
+    }
+
+    /// Supplies per-run italic state resolved by Core Text so non-italic scripts (e.g. CJK) stay upright in SVG.
+    func forEachStyledLine(verticalOffset: CGFloat, _ body: ([LineSegment], CGPoint) -> Void) {
+        for (line, origin) in zip(lines, lineOrigins) {
+            let runs = (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).sorted {
+                CTRunGetStringRange($0).location < CTRunGetStringRange($1).location
+            }
+            var segments: [LineSegment] = []
+            for run in runs {
+                let rawRange = CTRunGetStringRange(run)
+                let start = max(0, min(rawRange.location, originalLength))
+                let end = max(start, min(rawRange.location + rawRange.length, originalLength))
+                guard end > start else { continue }
+                let text = string
+                    .substring(with: NSRange(location: start, length: end - start))
+                    .replacingOccurrences(of: "\r", with: "")
+                    .replacingOccurrences(of: "\n", with: "")
+                guard !text.isEmpty else { continue }
+                let attrs = CTRunGetAttributes(run) as NSDictionary
+                let italic: Bool
+                if let fontObj = attrs[kCTFontAttributeName as String] {
+                    let ctFont = fontObj as! CTFont
+                    italic = CTFontGetSymbolicTraits(ctFont).contains(.traitItalic)
+                } else {
+                    italic = false
+                }
+                if let last = segments.last, last.italic == italic {
+                    segments[segments.count - 1] = LineSegment(text: last.text + text, italic: italic)
+                } else {
+                    segments.append(LineSegment(text: text, italic: italic))
+                }
+            }
+            body(segments, CGPoint(x: rect.minX + origin.x, y: originY - origin.y + verticalOffset))
         }
     }
 

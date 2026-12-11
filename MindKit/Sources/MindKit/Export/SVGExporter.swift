@@ -20,7 +20,7 @@ public enum SVGExporter {
         <?xml version="1.0" encoding="UTF-8"?>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 \(format(width)) \(format(height))" width="\(format(width))" height="\(format(height))">
         <style>
-          text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+          text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-synthesis-style: none; }
         </style>
 
         """
@@ -150,7 +150,7 @@ public enum SVGExporter {
                 let runs = styledTitle.runs.filter { !$0.text.isEmpty }
                 svg += renderText(
                     title, fontSize: fontSize, color: colors.text, verticalOffset: verticalOffset,
-                    bold: !runs.isEmpty && runs.allSatisfy(\.bold), italic: !runs.isEmpty && runs.allSatisfy(\.italic)
+                    bold: !runs.isEmpty && runs.allSatisfy(\.bold)
                 )
             }
             if let note {
@@ -204,14 +204,29 @@ public enum SVGExporter {
         fontSize: CGFloat,
         color: CGColor,
         verticalOffset: CGFloat,
-        bold: Bool = false,
-        italic: Bool = false
+        bold: Bool = false
     ) -> String {
         var svg = ""
         let textHex = SRGB(color).hex
-        let traits = (bold ? " font-weight=\"bold\"" : "") + (italic ? " font-style=\"italic\"" : "")
-        block.forEachLine(verticalOffset: verticalOffset) { text, position in
-            svg += "  <text xml:space=\"preserve\" x=\"\(format(position.x))\" y=\"\(format(position.y))\" font-size=\"\(format(fontSize))\"\(traits) fill=\"\(textHex)\" fill-opacity=\"\(color.alpha)\">\(escapeXML(text))</text>\n"
+        let weight = bold ? " font-weight=\"bold\"" : ""
+        block.forEachStyledLine(verticalOffset: verticalOffset) { segments, position in
+            let visible = segments.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            let hasItalic = visible.contains(where: \.italic)
+            let allItalic = hasItalic && visible.allSatisfy(\.italic)
+            let style = allItalic ? " font-style=\"italic\"" : ""
+            let content: String
+            if !hasItalic || allItalic {
+                content = escapeXML(segments.map(\.text).joined())
+            } else {
+                content = segments.map { segment in
+                    let escaped = escapeXML(segment.text)
+                    if segment.italic && !segment.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                        return "<tspan font-style=\"italic\">\(escaped)</tspan>"
+                    }
+                    return escaped
+                }.joined()
+            }
+            svg += "  <text xml:space=\"preserve\" x=\"\(format(position.x))\" y=\"\(format(position.y))\" font-size=\"\(format(fontSize))\"\(weight)\(style) fill=\"\(textHex)\" fill-opacity=\"\(color.alpha)\">\(content)</text>\n"
         }
         return svg
     }

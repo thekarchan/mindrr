@@ -957,29 +957,79 @@ final class LayoutTests: XCTestCase {
         }
     }
 
-    func testItalicAppliesToNonLatinScripts() throws {
+    func testItalicAppliesToEnglishAndKeepsChineseUpright() throws {
+        let sample = "产品路线图 Roadmap 2026"
         let attr = AttributedText.make(
-            RichText(runs: [TextRun(text: "产品路线图 2026", italic: true)]),
+            RichText(runs: [TextRun(text: sample, italic: true)]),
+            fontSize: 16,
+            defaultColor: CGColor(gray: 0, alpha: 1)
+        )
+        XCTAssertNil(attr.attribute(NSAttributedString.Key("NSObliqueness"), at: 0, effectiveRange: nil))
+
+        let line = CTLineCreateWithAttributedString(attr)
+        let runs = CTLineGetGlyphRuns(line) as? [CTRun] ?? []
+        XCTAssertFalse(runs.isEmpty)
+
+        var foundUprightChinese = false
+        var foundItalicEnglish = false
+        let nsSample = sample as NSString
+        for run in runs {
+            let range = CTRunGetStringRange(run)
+            let text = nsSample.substring(with: NSRange(location: range.location, length: range.length))
+            let attrs = CTRunGetAttributes(run) as NSDictionary
+            let ctFont = try XCTUnwrap(attrs[kCTFontAttributeName as String]).self as! CTFont
+            let traits = CTFontGetSymbolicTraits(ctFont)
+            let matrix = CTFontGetMatrix(ctFont)
+            XCTAssertEqual(matrix.c, 0, accuracy: 0.0001, "Synthetic oblique shear should not be applied")
+
+            if text.contains("产品") {
+                foundUprightChinese = true
+                XCTAssertFalse(traits.contains(.traitItalic), "Chinese glyphs should stay upright")
+            } else if text.contains("Roadmap") {
+                foundItalicEnglish = true
+                XCTAssertTrue(traits.contains(.traitItalic), "English glyphs should remain italic")
+            }
+        }
+        XCTAssertTrue(foundUprightChinese, "Expected an upright Chinese glyph run")
+        XCTAssertTrue(foundItalicEnglish, "Expected an italic English glyph run")
+    }
+
+    func testBoldItalicPreservesBoldForChineseWithoutSlant() throws {
+        let sample = "产品路线图 Roadmap"
+        let attr = AttributedText.make(
+            RichText(runs: [TextRun(text: sample, bold: true, italic: true)]),
             fontSize: 16,
             defaultColor: CGColor(gray: 0, alpha: 1)
         )
         let line = CTLineCreateWithAttributedString(attr)
         let runs = CTLineGetGlyphRuns(line) as? [CTRun] ?? []
-        XCTAssertFalse(runs.isEmpty)
-
-        var foundSlantedCJK = false
+        let nsSample = sample as NSString
+        var foundBoldChinese = false
+        var foundBoldItalicEnglish = false
         for run in runs {
+            let range = CTRunGetStringRange(run)
+            let text = nsSample.substring(with: NSRange(location: range.location, length: range.length))
             let attrs = CTRunGetAttributes(run) as NSDictionary
-            if let ctFontObj = attrs[kCTFontAttributeName as String] {
-                let ctFont = ctFontObj as! CTFont
-                let matrix = CTFontGetMatrix(ctFont)
-                let name = CTFontCopyPostScriptName(ctFont) as String
-                if name.contains("PingFang") {
-                    foundSlantedCJK = true
-                    XCTAssertGreaterThan(matrix.c, 0.1)
-                }
+            let ctFont = try XCTUnwrap(attrs[kCTFontAttributeName as String]).self as! CTFont
+            let traits = CTFontGetSymbolicTraits(ctFont)
+            let matrix = CTFontGetMatrix(ctFont)
+            XCTAssertEqual(matrix.c, 0, accuracy: 0.0001)
+            if text.contains("产品") {
+                foundBoldChinese = true
+                XCTAssertTrue(traits.contains(.traitBold))
+                XCTAssertFalse(traits.contains(.traitItalic))
+            } else if text.contains("Roadmap") {
+                foundBoldItalicEnglish = true
+                XCTAssertTrue(traits.contains(.traitBold))
+                XCTAssertTrue(traits.contains(.traitItalic))
             }
         }
-        XCTAssertTrue(foundSlantedCJK, "PingFang CJK fallback should receive synthetic oblique matrix when italic is true")
+        XCTAssertTrue(foundBoldChinese)
+        XCTAssertTrue(foundBoldItalicEnglish)
+
+        let cjkFont = AttributedText.makeFont(size: 16, bold: true, italic: true, name: "PingFangSC-Regular")
+        XCTAssertTrue(CTFontGetSymbolicTraits(cjkFont).contains(.traitBold))
+        XCTAssertFalse(CTFontGetSymbolicTraits(cjkFont).contains(.traitItalic))
+        XCTAssertEqual(CTFontGetMatrix(cjkFont).c, 0, accuracy: 0.0001)
     }
 }

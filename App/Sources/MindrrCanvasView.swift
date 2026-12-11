@@ -4198,12 +4198,6 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         case .justified: .justified
         }
         tv.alignment = alignment
-        let isItalic = topic.style?.italic ?? (!topic.styledTitle.runs.isEmpty && topic.styledTitle.runs.allSatisfy(\.italic))
-        if isItalic {
-            var attrs = tv.typingAttributes
-            attrs[.obliqueness] = 0.2
-            tv.typingAttributes = attrs
-        }
         let defaultTitle = defaultTitleIfUnmodified(for: topic)
         if let defaultTitle {
             tv.placeholderString = defaultTitle

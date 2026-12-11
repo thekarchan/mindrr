@@ -880,6 +880,28 @@ final class SnapshotTests: XCTestCase {
         try png.write(to: artifactsDirectory.appendingPathComponent("topic-typography-controls.png"))
     }
 
+    func testSVGExportAppliesItalicOnlyToEnglishRuns() throws {
+        let chineseOnly = Topic(title: RichText("产品路线图"), style: TopicStyle(italic: true))
+        let mixed = Topic(title: RichText("产品路线图 Roadmap"), style: TopicStyle(italic: true))
+        let englishOnly = Topic(title: RichText("English Italic"), style: TopicStyle(italic: true))
+        let root = Topic("Central", children: [chineseOnly, mixed, englishOnly])
+        let sheet = Sheet(theme: .light, root: root)
+        let layout = TreeLayout().layout(sheet: sheet, measurer: CoreTextMeasurer())
+
+        let svg = SVGExporter.export(sheet: sheet, layout: layout)
+        XCTAssertTrue(svg.contains("font-synthesis-style: none;"))
+        let lines = svg.components(separatedBy: "\n")
+
+        let chineseLine = try XCTUnwrap(lines.first { $0.contains(">产品路线图</text>") })
+        XCTAssertFalse(chineseLine.contains("font-style=\"italic\""))
+
+        let mixedLine = try XCTUnwrap(lines.first { $0.contains("产品路线图<tspan font-style=\"italic\"> Roadmap</tspan></text>") })
+        XCTAssertFalse(mixedLine.components(separatedBy: ">").first?.contains("font-style=\"italic\"") ?? true)
+
+        let englishLine = try XCTUnwrap(lines.first { $0.contains(">English Italic</text>") })
+        XCTAssertTrue(englishLine.contains("font-style=\"italic\""))
+    }
+
     func testNoteIconStaysOutOfTopicFramesAndTitleWidth() throws {
         let lead = Topic(title: RichText("真实"), style: TopicStyle(fillHex: "#FFD8DE", fontSize: 28),
                          markers: [.number(20)], note: "备注")

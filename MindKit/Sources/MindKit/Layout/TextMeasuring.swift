@@ -69,9 +69,6 @@ public enum AttributedText {
                 attributes[NSAttributedString.Key(kCTUnderlineStyleAttributeName as String)] =
                     NSNumber(value: CTUnderlineStyle.single.rawValue)
             }
-            if run.italic {
-                attributes[NSAttributedString.Key("NSObliqueness")] = NSNumber(value: 0.2)
-            }
             if let paragraphStyle {
                 attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = paragraphStyle
             }
@@ -126,57 +123,14 @@ public enum AttributedText {
         if bold { traits.insert(.traitBold) }
         if italic { traits.insert(.traitItalic) }
 
-        var styled: CTFont
-        if !traits.isEmpty, let copy = CTFontCreateCopyWithSymbolicTraits(base, size, nil, traits, traits) {
-            styled = copy
-        } else {
-            styled = base
-        }
-
+        // Only apply native italic traits (English/Latin faces); never synthesize oblique CJK glyphs.
         let resultFont: CTFont
-        if italic {
-            var matrix = CGAffineTransform(a: 1, b: 0, c: tan(12.5 * .pi / 180.0), d: 1, tx: 0, ty: 0)
-
-            if !CTFontGetSymbolicTraits(styled).contains(.traitItalic) {
-                styled = withUnsafePointer(to: &matrix) { ptr in
-                    CTFontCreateCopyWithAttributes(styled, size, ptr, nil)
-                }
-            }
-
-            let fallbackNames: [String] = bold ? [
-                "PingFangSC-Semibold",
-                "PingFangTC-Semibold",
-                "PingFangHK-Semibold",
-                "HiraginoSans-W6",
-                "AppleSDGothicNeo-Bold",
-                "Thonburi-Bold"
-            ] : [
-                "PingFangSC-Regular",
-                "PingFangTC-Regular",
-                "PingFangHK-Regular",
-                "HiraginoSans-W3",
-                "AppleSDGothicNeo-Regular",
-                "Thonburi"
-            ]
-
-            var fallbackDescriptors: [CTFontDescriptor] = []
-            for fallbackName in fallbackNames {
-                if let fallback = CTFontCreateWithName(fallbackName as CFString, size, &matrix) as CTFont? {
-                    fallbackDescriptors.append(CTFontCopyFontDescriptor(fallback))
-                }
-            }
-
-            if let defaultCascade = CTFontCopyDefaultCascadeListForLanguages(styled, nil) as? [CTFontDescriptor] {
-                fallbackDescriptors.append(contentsOf: defaultCascade)
-            }
-
-            let attributes = [
-                kCTFontCascadeListAttribute: fallbackDescriptors as CFArray
-            ] as CFDictionary
-            let descriptor = CTFontDescriptorCreateWithAttributes(attributes)
-            resultFont = CTFontCreateCopyWithAttributes(styled, size, nil, descriptor)
+        if !traits.isEmpty, let copy = CTFontCreateCopyWithSymbolicTraits(base, size, nil, traits, traits) {
+            resultFont = copy
+        } else if bold, italic, let boldCopy = CTFontCreateCopyWithSymbolicTraits(base, size, nil, .traitBold, .traitBold) {
+            resultFont = boldCopy
         } else {
-            resultFont = styled
+            resultFont = base
         }
 
         fontCacheLock.lock()
