@@ -1,6 +1,6 @@
 import AppKit
 
-/// Manages application-wide Light / Dark / Device appearance modes.
+/// Manages application-wide Light / Dark / System appearance modes.
 enum AppAppearance: String, CaseIterable {
     case system = "system"
     case light = "light"
@@ -10,7 +10,7 @@ enum AppAppearance: String, CaseIterable {
 
     var localizedTitle: String {
         switch self {
-        case .system: return String(localized: "Device")
+        case .system: return String(localized: "System")
         case .light: return String(localized: "Light Mode")
         case .dark: return String(localized: "Dark Mode")
         }
