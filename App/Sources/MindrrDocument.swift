@@ -30,8 +30,10 @@ final class MindrrDocument: NSDocument {
     private(set) var isFreshUntitledCanvas = false
     private(set) var hasUserModifications = false
     private var isApplyingTitleLocationSave = false
+    private var isApplyingAutomaticRename = false
     var usesAutomaticTitle = false
     var fallbackUntitledName: String?
+    private var lastAutomaticCentralStem: String?
 
     override init() {
         // Background document construction is followed by a read that replaces this model.
@@ -97,6 +99,7 @@ final class MindrrDocument: NSDocument {
             hasUserModifications: hasUserModifications
                 || manualSavePanel != nil
                 || isApplyingTitleLocationSave
+                || isApplyingAutomaticRename
                 || !firstSaveCompletions.isEmpty,
             isReservedForOpening: isReservedForOpening
         )
@@ -245,12 +248,81 @@ final class MindrrDocument: NSDocument {
 
     @MainActor
     func syncAutomaticTitleIfNeeded() {
-        guard usesAutomaticTitle, fileURL == nil || isDraft else { return }
-        let resolved = centralTopicFilenameStem ?? fallbackUntitledName ?? MindrrAutosaveFolder.untitledName
-        if displayName != resolved {
-            displayName = resolved
-            refreshWindowTitles()
+        if fileURL == nil || isDraft {
+            guard usesAutomaticTitle else { return }
+            let centralStem = centralTopicFilenameStem
+            let resolved = centralStem ?? fallbackUntitledName ?? MindrrAutosaveFolder.untitledName
+            lastAutomaticCentralStem = centralStem
+            if displayName != resolved {
+                displayName = resolved
+                refreshWindowTitles()
+            }
+            return
         }
+
+        guard !isApplyingAutomaticRename,
+              !isApplyingTitleLocationSave,
+              let currentURL = fileURL,
+              let centralStem = centralTopicFilenameStem else { return }
+
+        let currentStem = currentFileTitleStem
+        let isUntitledFile = DocumentNaming.isUntitledStem(currentStem, untitledBase: MindrrAutosaveFolder.untitledName)
+        guard usesAutomaticTitle || isUntitledFile else { return }
+        guard isUntitledFile || centralStem != lastAutomaticCentralStem else { return }
+        guard let folder = matchingAutosaveFolder(for: currentURL) else { return }
+
+        let ext = currentURL.pathExtension.isEmpty ? Self.preferredFileExtension : currentURL.pathExtension
+        let directoryURL = currentURL.deletingLastPathComponent()
+        let targetStem = MindrrAutosaveFolder.availableName(startingAt: centralStem) { candidate in
+            let candidateURL = directoryURL
+                .appendingPathComponent(candidate)
+                .appendingPathExtension(ext)
+            if candidateURL.standardizedFileURL.path.lowercased() == currentURL.standardizedFileURL.path.lowercased() {
+                return true
+            }
+            return !folder.hasExistingDocument(named: candidate)
+        }
+        let destinationURL = directoryURL
+            .appendingPathComponent(targetStem)
+            .appendingPathExtension(ext)
+
+        lastAutomaticCentralStem = centralStem
+        if destinationURL.standardizedFileURL.path == currentURL.standardizedFileURL.path {
+            return
+        }
+
+        isApplyingAutomaticRename = true
+        move(to: destinationURL) { error in
+            Task { @MainActor in
+                self.isApplyingAutomaticRename = false
+                if error == nil {
+                    self.autosaveFolderAccess = folder
+                    self.displayName = destinationURL.deletingPathExtension().lastPathComponent
+                    Self.unhideFileExtension(at: destinationURL)
+                    SpotlightIndexer.shared.remove(at: currentURL)
+                    SpotlightIndexer.shared.index(document: self.mindDocument, at: destinationURL)
+                    self.refreshWindowTitles()
+                    NSDocumentController.shared.noteNewRecentDocumentURL(destinationURL)
+                    if self.centralTopicFilenameStem != self.lastAutomaticCentralStem {
+                        self.syncAutomaticTitleIfNeeded()
+                    }
+                }
+            }
+        }
+    }
+
+    private func matchingAutosaveFolder(for url: URL) -> MindrrAutosaveFolder? {
+        let parentPath = url.deletingLastPathComponent().standardizedFileURL.path
+        if let custom = try? MindrrAutosaveFolder.open(),
+           custom.url.standardizedFileURL.path == parentPath {
+            return custom
+        }
+        if parentPath == MindrrAutosaveFolder.defaultURL.standardizedFileURL.path,
+           let effective = try? MindrrAutosaveFolder.effective(),
+           effective.url.standardizedFileURL.path == parentPath {
+            return effective
+        }
+        return nil
     }
 
     var currentFileTitleStem: String {
@@ -423,6 +495,7 @@ final class MindrrDocument: NSDocument {
                     return
                 }
                 self.autosaveFolderAccess = autosaveAccess
+                self.usesAutomaticTitle = false
                 self.customAccessCleanup(destinationURL: destinationURL, customAccess: customAccess, rememberManualFolder: rememberManualFolder)
                 SpotlightIndexer.shared.remove(at: oldURL)
                 SpotlightIndexer.shared.index(document: self.mindDocument, at: destinationURL)
@@ -572,7 +645,8 @@ final class MindrrDocument: NSDocument {
         firstSaveCompletions.append(completion)
         guard firstSaveCompletions.count == 1 else { return }
 
-        let preferredName = (usesAutomaticTitle ? centralTopicFilenameStem : nil) ?? displayName ?? MindrrAutosaveFolder.untitledName
+        let usedCentralStem = usesAutomaticTitle ? centralTopicFilenameStem : nil
+        let preferredName = usedCentralStem ?? displayName ?? MindrrAutosaveFolder.untitledName
         let name = preferredName as NSString
         let stem = Self.nativeFileExtensions.contains(name.pathExtension.lowercased()) ? name.deletingPathExtension : name as String
         let filename = stem.replacingOccurrences(of: "/", with: "-")
@@ -587,7 +661,7 @@ final class MindrrDocument: NSDocument {
                     self.autosaveFolderAccess = folder
                     self.isDraft = false
                     self.isFreshUntitledCanvas = false
-                    self.usesAutomaticTitle = false
+                    self.lastAutomaticCentralStem = usedCentralStem
                     self.displayName = reservation.url.deletingPathExtension().lastPathComponent
                     Task { @MainActor in self.refreshWindowTitles() }
                     NSDocumentController.shared.noteNewRecentDocumentURL(reservation.url)
@@ -717,7 +791,7 @@ final class MindrrDocument: NSDocument {
         let measurer = CoreTextMeasurer(fontName: sheet.theme.fontName)
         let layout = TreeLayout().layout(sheet: sheet, measurer: measurer)
 
-        let printView = MindrrPrintView(sheet: sheet, layout: layout, printInfo: printInfo)
+        let printView = MindrrPrintView(sheet: sheet, layout: layout, printInfo: printInfo, resources: resources)
         let op = NSPrintOperation(view: printView, printInfo: printInfo)
         op.showsPrintPanel = true
         op.showsProgressPanel = true

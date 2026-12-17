@@ -27,17 +27,33 @@ final class XMindRasterResources {
         return nil
     }
 
+    private static let supportedTranscodeTypes: Set<String> = [
+        "org.webmproject.webp",
+        "com.compuserve.gif",
+        "public.tiff",
+        "com.microsoft.bmp",
+        "public.heic",
+        "public.heif"
+    ]
+
     func image(from raw: Any?) -> TopicImage? {
         guard let image = raw as? [String: Any], let source = image["src"] as? String, !source.isEmpty else { return nil }
-        guard source.hasPrefix("xap:resources/") else { skippedImages += 1; return nil }
+        let givenWidth = (image["width"] as? NSNumber)?.doubleValue
+        let givenHeight = (image["height"] as? NSNumber)?.doubleValue
+        return self.image(source: source, givenWidth: givenWidth, givenHeight: givenHeight)
+    }
+
+    func image(source: String, givenWidth: Double?, givenHeight: Double?) -> TopicImage? {
+        guard source.hasPrefix("xap:resources/") || source.hasPrefix("xap:attachments/") else {
+            skippedImages += 1
+            return nil
+        }
         let path = String(source.dropFirst("xap:".count))
         guard !path.split(separator: "/").contains(".."), let resource = load(path) else {
             skippedImages += 1
             return nil
         }
         let ratio = resource.pixelWidth / resource.pixelHeight
-        let givenWidth = (image["width"] as? NSNumber)?.doubleValue
-        let givenHeight = (image["height"] as? NSNumber)?.doubleValue
         func valid(_ value: Double?) -> Double? {
             guard let value, value.isFinite, value > 0 else { return nil }
             return value
@@ -58,7 +74,8 @@ final class XMindRasterResources {
         if let cached = cachedByPath[path] { return cached }
         guard let data = entries[path], let decoder = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetStatusAtIndex(decoder, 0) == .statusComplete,
-              let type = CGImageSourceGetType(decoder) as String?, type == "public.png" || type == "public.jpeg",
+              let type = CGImageSourceGetType(decoder) as String?,
+              type == "public.png" || type == "public.jpeg" || Self.supportedTranscodeTypes.contains(type),
               let metadata = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
               let pixelWidth = metadata[kCGImagePropertyPixelWidth] as? Double,
               let pixelHeight = metadata[kCGImagePropertyPixelHeight] as? Double,
@@ -68,8 +85,9 @@ final class XMindRasterResources {
         var displayedWidth = pixelWidth
         var displayedHeight = pixelHeight
         let orientation = (metadata[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        if (2...8).contains(orientation) {
-            // Avoid allocating an unbounded bitmap while applying EXIF orientation.
+        let needsTranscode = type != "public.png" && type != "public.jpeg"
+        if needsTranscode || (2...8).contains(orientation) {
+            // Avoid allocating an unbounded bitmap while transcoding or applying EXIF orientation.
             guard pixelWidth <= 16_384, pixelHeight <= 16_384, pixelWidth * pixelHeight <= 64_000_000 else { return nil }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,

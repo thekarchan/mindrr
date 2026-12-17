@@ -615,7 +615,7 @@ final class MindrrWindowController: NSWindowController {
         panel.beginSheetModal(for: window) { [self] response in
             guard response == .OK, let url = panel.url else { return }
             try? DiagnosticLogStore.shared.track("Export PNG") {
-                guard let data = PNGExporter.data(sheet: sheet, layout: exportLayout(for: sheet), scale: 2) else {
+                guard let data = PNGExporter.data(sheet: sheet, layout: exportLayout(for: sheet), scale: 2, resources: doc.resources) else {
                     throw FileConversionError.imageEncodingFailed
                 }
                 try data.write(to: url)
@@ -635,7 +635,7 @@ final class MindrrWindowController: NSWindowController {
         panel.beginSheetModal(for: window) { [self] response in
             guard response == .OK, let url = panel.url else { return }
             try? DiagnosticLogStore.shared.track("Export PDF") {
-                guard let data = PDFExporter.data(sheet: sheet, layout: exportLayout(for: sheet)) else {
+                guard let data = PDFExporter.data(sheet: sheet, layout: exportLayout(for: sheet), resources: doc.resources) else {
                     throw FileConversionError.imageEncodingFailed
                 }
                 try data.write(to: url)
@@ -655,7 +655,7 @@ final class MindrrWindowController: NSWindowController {
         panel.beginSheetModal(for: window) { [self] response in
             guard response == .OK, let url = panel.url else { return }
             try? DiagnosticLogStore.shared.track("Export SVG") {
-                let svg = SVGExporter.export(sheet: sheet, layout: exportLayout(for: sheet))
+                let svg = SVGExporter.export(sheet: sheet, layout: exportLayout(for: sheet), resources: doc.resources)
                 try svg.write(to: url, atomically: true, encoding: .utf8)
             }
         }

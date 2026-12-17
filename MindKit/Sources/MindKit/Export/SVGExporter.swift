@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Exports a laid-out sheet to a self-contained Scalable Vector Graphics (SVG) document.
 ///
@@ -10,7 +12,8 @@ public enum SVGExporter {
     public static func export(
         sheet: Sheet,
         layout: LayoutResult,
-        transparentBackground: Bool = false
+        transparentBackground: Bool = false,
+        resources: [String: Data] = [:]
     ) -> String {
         let bounds = layout.bounds
         let width = max(1, bounds.width)
@@ -75,6 +78,7 @@ public enum SVGExporter {
         svg += "<!-- Nodes -->\n<g>\n"
         let summaryTopicIDs = Set(sheet.summaries.map(\.summaryTopic.id))
         var embeddedMarkers: [UUID: String] = [:]
+        var embeddedImages: [String: String] = [:]
         for id in layout.order {
             guard let outlined = topics[id], let rawFrame = layout.frames[id] else { continue }
             let topic = outlined.topic
@@ -104,6 +108,23 @@ public enum SVGExporter {
             if outline.shape == .underline, let border {
                 let y = format(frame.maxY - 1)
                 svg += "  <line x1=\"\(format(frame.minX))\" y1=\"\(y)\" x2=\"\(format(frame.maxX))\" y2=\"\(y)\" stroke=\"\(border)\" stroke-width=\"2\" />\n"
+            }
+
+            if let imageInfo = topic.image,
+               let rawImageRect = layout.imageRect(for: topic, nodePaddingX: config.nodePaddingX, nodePaddingY: config.nodePaddingY) {
+                let imageRect = rawImageRect.offsetBy(dx: -offsetX, dy: -offsetY)
+                if embeddedImages[imageInfo.resourceName] == nil,
+                   let data = resources[imageInfo.resourceName],
+                   let dataURI = embeddedImageDataURI(from: data) {
+                    embeddedImages[imageInfo.resourceName] = dataURI
+                }
+                if let dataURI = embeddedImages[imageInfo.resourceName] {
+                    let clipID = "topic-image-\(id.uuidString)"
+                    svg += "  <clipPath id=\"\(clipID)\"><rect x=\"\(format(imageRect.minX))\" y=\"\(format(imageRect.minY))\" width=\"\(format(imageRect.width))\" height=\"\(format(imageRect.height))\" rx=\"4\" ry=\"4\" /></clipPath>\n"
+                    svg += "  <image x=\"\(format(imageRect.minX))\" y=\"\(format(imageRect.minY))\" width=\"\(format(imageRect.width))\" height=\"\(format(imageRect.height))\" preserveAspectRatio=\"none\" clip-path=\"url(#\(clipID))\" href=\"\(dataURI)\" />\n"
+                } else {
+                    svg += "  <rect x=\"\(format(imageRect.minX))\" y=\"\(format(imageRect.minY))\" width=\"\(format(imageRect.width))\" height=\"\(format(imageRect.height))\" rx=\"4\" ry=\"4\" fill=\"#EBEBEB\" stroke=\"#BFBFBF\" stroke-width=\"1\" />\n"
+                }
             }
 
             let fontSize = layout.fontSize(for: topic, fallback: sheet.theme)
@@ -252,6 +273,32 @@ public enum SVGExporter {
             svg += "  <text transform=\"translate(\(format(number.baseline.x)) \(format(number.baseline.y))) scale(\(scale))\" font-size=\"\(number.fontSize)\" font-weight=\"bold\" fill=\"\(color)\">\(number.value)</text>\n"
         }
         return svg
+    }
+
+    private static func embeddedImageDataURI(from data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String? else {
+            return nil
+        }
+        switch type {
+        case "public.png":
+            return "data:image/png;base64,\(data.base64EncodedString())"
+        case "public.jpeg":
+            return "data:image/jpeg;base64,\(data.base64EncodedString())"
+        case "com.compuserve.gif":
+            return "data:image/gif;base64,\(data.base64EncodedString())"
+        case "org.webmproject.webp":
+            return "data:image/webp;base64,\(data.base64EncodedString())"
+        default:
+            guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+            let encoded = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil) else {
+                return nil
+            }
+            CGImageDestinationAddImage(destination, cgImage, nil)
+            guard CGImageDestinationFinalize(destination) else { return nil }
+            return "data:image/png;base64,\((encoded as Data).base64EncodedString())"
+        }
     }
 
     private static func format(_ value: CGFloat) -> String {

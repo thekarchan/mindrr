@@ -10,11 +10,13 @@ final class MindrrPrintView: NSView {
     private let sheet: Sheet
     private let layout: LayoutResult
     private let printInfo: NSPrintInfo
+    private let resources: [String: Data]
 
-    init(sheet: Sheet, layout: LayoutResult, printInfo: NSPrintInfo) {
+    init(sheet: Sheet, layout: LayoutResult, printInfo: NSPrintInfo, resources: [String: Data] = [:]) {
         self.sheet = sheet
         self.layout = layout
         self.printInfo = printInfo
+        self.resources = resources
 
         let pageBounds = printInfo.imageablePageBounds
         let printableWidth = max(100, pageBounds.width)
@@ -61,7 +63,7 @@ final class MindrrPrintView: NSView {
         context.scaleBy(x: scale, y: -scale)
         context.translateBy(x: -layout.bounds.minX, y: -layout.bounds.minY)
 
-        let renderer = MindMapRenderer(theme: sheet.theme, fontName: sheet.theme.fontName)
+        let renderer = MindMapRenderer(theme: sheet.theme, fontName: sheet.theme.fontName, resources: resources)
         renderer.draw(sheet: sheet, layout: layout, in: context)
 
         context.restoreGState()

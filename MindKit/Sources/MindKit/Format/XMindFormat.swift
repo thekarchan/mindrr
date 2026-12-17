@@ -64,9 +64,15 @@ public enum XMindFormat {
 
         // 2. Fall back to XMind 8 content.xml
         if let xmlBytes = entries["content.xml"] {
-            let parser = LegacyXMLParser()
+            let imageResources = XMindRasterResources(entries: entries)
+            let parser = LegacyXMLParser(imageResources: imageResources)
             let document = try parser.parse(data: xmlBytes)
-            return ImportResult(document: document, skippedDetachedBranches: 0, skippedImages: parser.skippedImages, resources: [:])
+            return ImportResult(
+                document: document,
+                skippedDetachedBranches: 0,
+                skippedImages: imageResources.skippedImages,
+                resources: imageResources.resources
+            )
         }
 
         throw Error.missingContent("Neither 'content.json' nor 'content.xml' was found in the archive.")
@@ -301,13 +307,17 @@ public enum XMindFormat {
     // MARK: - Legacy XMind 8 XML Parser
 
     private final class LegacyXMLParser: NSObject, XMLParserDelegate {
-        private(set) var skippedImages = 0
+        private let imageResources: XMindRasterResources
         private var sheets: [Sheet] = []
         private var currentSheetTitle = "Sheet"
         private var topicStack: [Topic] = []
         private var currentCharacters = ""
         private var isInsideTitle = false
         private var isInsideNote = false
+
+        init(imageResources: XMindRasterResources) {
+            self.imageResources = imageResources
+        }
 
         func parse(data: Data) throws -> MindMapDocument {
             let parser = XMLParser(data: data)
@@ -344,7 +354,13 @@ public enum XMindFormat {
                 }
 
             case "xhtml:img", "img", "image":
-                if !topicStack.isEmpty { skippedImages += 1 }
+                guard !topicStack.isEmpty else { break }
+                let source = attributes["xhtml:src"] ?? attributes["src"] ?? ""
+                let width = (attributes["svg:width"] ?? attributes["width"]).flatMap(Double.init)
+                let height = (attributes["svg:height"] ?? attributes["height"]).flatMap(Double.init)
+                if let image = imageResources.image(source: source, givenWidth: width, givenHeight: height) {
+                    topicStack[topicStack.count - 1].image = image
+                }
 
             default:
                 break

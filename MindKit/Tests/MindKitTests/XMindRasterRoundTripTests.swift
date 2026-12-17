@@ -90,4 +90,43 @@ final class XMindRasterRoundTripTests: XCTestCase {
         XCTAssertEqual(image.height, 40)
         XCTAssertEqual(result.resources[image.resourceName], jpeg)
     }
+
+    func testLegacyXMindXMLAndAdditionalRasterFormatsImportImages() throws {
+        let gif = try makeImage(type: "com.compuserve.gif" as CFString)
+        let modernJSON = """
+        [{"rootTopic":{"title":"Root","children":{"attached":[
+          {"title":"GIF","image":{"src":"xap:resources/anim.gif","width":64,"height":32}}
+        ]}}}]
+        """
+        let modernArchive = try ZipArchive.create(entries: [
+            .init(path: "content.json", data: Data(modernJSON.utf8)),
+            .init(path: "resources/anim.gif", data: gif)
+        ])
+        let modernResult = try XMindFormat.readWithReport(archiveData: modernArchive)
+        XCTAssertEqual(modernResult.skippedImages, 0)
+        let gifTopicImage = try XCTUnwrap(modernResult.document.firstSheet?.root.children.first?.image)
+        XCTAssertEqual(gifTopicImage.width, 64)
+        XCTAssertEqual(gifTopicImage.height, 32)
+        XCTAssertNotNil(modernResult.resources[gifTopicImage.resourceName])
+
+        let png = try makeImage(type: "public.png" as CFString)
+        let legacyXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:svg="http://www.w3.org/2000/svg">
+          <sheet><title>Legacy</title><topic><title>Root</title>
+            <xhtml:img xhtml:src="xap:attachments/pic.png" svg:width="100" svg:height="50"/>
+          </topic></sheet>
+        </xmap-content>
+        """
+        let legacyArchive = try ZipArchive.create(entries: [
+            .init(path: "content.xml", data: Data(legacyXML.utf8)),
+            .init(path: "attachments/pic.png", data: png)
+        ])
+        let legacyResult = try XMindFormat.readWithReport(archiveData: legacyArchive)
+        XCTAssertEqual(legacyResult.skippedImages, 0)
+        let legacyImage = try XCTUnwrap(legacyResult.document.firstSheet?.root.image)
+        XCTAssertEqual(legacyImage.width, 100)
+        XCTAssertEqual(legacyImage.height, 50)
+        XCTAssertEqual(legacyResult.resources[legacyImage.resourceName], png)
+    }
 }

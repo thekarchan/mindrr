@@ -11,7 +11,8 @@ public enum PDFExporter {
     public static func data(
         sheet: Sheet,
         layout: LayoutResult,
-        transparentBackground: Bool = false
+        transparentBackground: Bool = false,
+        resources: [String: Data] = [:]
     ) -> Data? {
         let bounds = layout.bounds
         guard bounds.width > 0, bounds.height > 0 else { return nil }
@@ -34,7 +35,7 @@ public enum PDFExporter {
             exportSheet.theme.backgroundHex = "#00000000"
         }
 
-        let renderer = MindMapRenderer(theme: exportSheet.theme)
+        let renderer = MindMapRenderer(theme: exportSheet.theme, resources: resources)
         renderer.draw(sheet: sheet, layout: layout, in: ctx)
 
         ctx.endPDFPage()

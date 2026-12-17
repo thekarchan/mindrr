@@ -3872,6 +3872,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
     private static let topicUTIPasteboardType = NSPasteboard.PasteboardType("com.maplet.topic")
     static let topicsPasteboardType = NSPasteboard.PasteboardType("com.maplet.topics")
     private static let markerIconsPasteboardType = NSPasteboard.PasteboardType("com.maplet.topic-marker-icons")
+    private static let imageResourcesPasteboardType = NSPasteboard.PasteboardType("com.maplet.topic-image-resources")
 
     @objc func copy(_ sender: Any?) {
         _ = copySelectedTopics(to: .general)
@@ -3897,6 +3898,15 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             if !assets.isEmpty {
                 guard let data = try? encoder.encode(assets),
                       item.setData(data, forType: Self.markerIconsPasteboardType) else { return false }
+            }
+        }
+
+        let usedImages = Set(topics.lazy.flatMap(\.flattened).compactMap { $0.image?.resourceName })
+        if !usedImages.isEmpty {
+            let imageAssets = resources.filter { usedImages.contains($0.key) }
+            if !imageAssets.isEmpty {
+                guard let data = try? encoder.encode(imageAssets),
+                      item.setData(data, forType: Self.imageResourcesPasteboardType) else { return false }
             }
         }
 
@@ -4008,10 +4018,36 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             let assets = pasteboard.data(forType: Self.markerIconsPasteboardType).flatMap {
                 try? decoder.decode([UUID: ImportedMarkerIcon].self, from: $0)
             } ?? [:]
+            let imageAssets = pasteboard.data(forType: Self.imageResourcesPasteboardType).flatMap {
+                try? decoder.decode([String: Data].self, from: $0)
+            } ?? [:]
+            var imageNameRemap: [String: String] = [:]
+            for (name, data) in imageAssets {
+                if let existing = resources[name] {
+                    if existing != data {
+                        let ext = (name as NSString).pathExtension
+                        let uniqueName = ext.isEmpty
+                            ? "image-\(UUID().uuidString.prefix(8))"
+                            : "image-\(UUID().uuidString.prefix(8)).\(ext)"
+                        resources[uniqueName] = data
+                        onResourceAdded?(uniqueName, data)
+                        imageNameRemap[name] = uniqueName
+                    }
+                } else {
+                    resources[name] = data
+                    onResourceAdded?(name, data)
+                }
+            }
+            if !imageAssets.isEmpty {
+                renderer.resources = resources
+            }
             let actionName = pastedTopics.count == 1 ? String(localized: "Paste Topic") : String(localized: "Paste List")
             performMutation(name: actionName) { sheet in
                 let replacements = assets.mapValues { sheet.embedMarkerIcon($0) }
-                let topics = replacements.isEmpty ? pastedTopics : pastedTopics.map { remapMarkerIcons(in: $0, using: replacements) }
+                var topics = replacements.isEmpty ? pastedTopics : pastedTopics.map { remapMarkerIcons(in: $0, using: replacements) }
+                if !imageNameRemap.isEmpty {
+                    topics = topics.map { remapImageResources(in: $0, using: imageNameRemap) }
+                }
                 sheet.updateTopic(withID: targetParentID) { parent in
                     parent.collapsed = false
                     parent.children.append(contentsOf: topics)
@@ -4101,6 +4137,28 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         return topic
     }
 
+    private func remapImageResources(in topic: Topic, using replacements: [String: String]) -> Topic {
+        var topic = topic
+        if let image = topic.image, let replacement = replacements[image.resourceName] {
+            topic.image = TopicImage(resourceName: replacement, width: image.width, height: image.height)
+        }
+        topic.children = topic.children.map { remapImageResources(in: $0, using: replacements) }
+        return topic
+    }
+
+    private static let supportedImageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "tif", "bmp", "webp", "heic"]
+
+    func canPasteImage(from pasteboard: NSPasteboard) -> Bool {
+        if pasteboard.availableType(from: [.png, .tiff]) != nil {
+            return true
+        }
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           urls.contains(where: { Self.supportedImageExtensions.contains($0.pathExtension.lowercased()) }) {
+            return true
+        }
+        return NSImage.canInit(with: pasteboard)
+    }
+
     private func readImageFromPasteboard(_ pasteboard: NSPasteboard) -> (data: Data, size: CGSize)? {
         if let pngData = pasteboard.data(forType: .png),
            let rep = NSBitmapImageRep(data: pngData) {
@@ -4114,8 +4172,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         }
 
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
-            let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "tif", "bmp", "webp", "heic"]
-            for url in urls where imageExtensions.contains(url.pathExtension.lowercased()) {
+            for url in urls where Self.supportedImageExtensions.contains(url.pathExtension.lowercased()) {
                 if let fileData = try? Data(contentsOf: url),
                    let rep = NSBitmapImageRep(data: fileData),
                    let pngData = rep.representation(using: .png, properties: [:]) {

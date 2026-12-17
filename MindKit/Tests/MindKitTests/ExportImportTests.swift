@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import MindKit
 import XCTest
 
@@ -135,5 +136,45 @@ final class ExportImportTests: XCTestCase {
 
         try FileManager.default.createDirectory(at: exportsDirectory, withIntermediateDirectories: true)
         try opml.write(to: exportsDirectory.appendingPathComponent("map.opml"), atomically: true, encoding: .utf8)
+    }
+
+    func testPNGPDFAndSVGExportsIncludeEmbeddedTopicImages() throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 8, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 8, height: 4))
+        let imageData = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(imageData, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let pngBytes = imageData as Data
+
+        let resourceName = "topic-photo.png"
+        let resources = [resourceName: pngBytes]
+        let root = Topic(
+            title: RichText("Image Root"),
+            children: [Topic(title: RichText("Child"))],
+            image: TopicImage(resourceName: resourceName, width: 80, height: 40)
+        )
+        let sheet = Sheet(title: "Images", structure: .logicRight, theme: .light, root: root)
+        let layout = TreeLayout().layout(sheet: sheet, measurer: CoreTextMeasurer())
+
+        let pngWithImages = try XCTUnwrap(PNGExporter.data(sheet: sheet, layout: layout, scale: 1, resources: resources))
+        let pngWithoutImages = try XCTUnwrap(PNGExporter.data(sheet: sheet, layout: layout, scale: 1))
+        XCTAssertNotEqual(pngWithImages, pngWithoutImages)
+
+        let pdfWithImages = try XCTUnwrap(PDFExporter.data(sheet: sheet, layout: layout, resources: resources))
+        let pdfWithoutImages = try XCTUnwrap(PDFExporter.data(sheet: sheet, layout: layout))
+        XCTAssertNotEqual(pdfWithImages, pdfWithoutImages)
+
+        let svgWithImages = SVGExporter.export(sheet: sheet, layout: layout, resources: resources)
+        XCTAssertTrue(svgWithImages.contains("<image "))
+        XCTAssertTrue(svgWithImages.contains("data:image/png;base64,\(pngBytes.base64EncodedString())"))
+
+        let svgWithoutImages = SVGExporter.export(sheet: sheet, layout: layout)
+        XCTAssertFalse(svgWithoutImages.contains("data:image/png;base64,"))
     }
 }

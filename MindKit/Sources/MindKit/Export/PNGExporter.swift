@@ -14,7 +14,8 @@ public enum PNGExporter {
         layout: LayoutResult,
         scale: CGFloat = 2,
         transparentBackground: Bool = false,
-        subtopicID: UUID? = nil
+        subtopicID: UUID? = nil,
+        resources: [String: Data] = [:]
     ) -> Data? {
         let exportSheet: Sheet
         let exportLayout: LayoutResult
@@ -69,7 +70,7 @@ public enum PNGExporter {
             finalTheme.backgroundHex = "#00000000"
         }
 
-        let renderer = MindMapRenderer(theme: finalTheme)
+        let renderer = MindMapRenderer(theme: finalTheme, resources: resources)
         renderer.draw(sheet: exportSheet, layout: exportLayout, in: ctx)
 
         guard let image = ctx.makeImage() else { return nil }
