@@ -205,22 +205,6 @@ final class StyleInspectorView: NSView {
     private var branchColorWell: NSColorWell { branchColorPicker.well }
     private var solidColorRow: NSGridRow?
 
-    private let themeBorderSegmented = CanvasSegmentedControl()
-    private var themeBorderRow: NSGridRow?
-    private let themeBorderColorsStack = NSStackView()
-    private var themeBorderColorRow: NSGridRow?
-
-    private let macaronBorderColors: [(name: String, hex: String)] = [
-        ("Pink", "#F48B96"),
-        ("Peach", "#F4A261"),
-        ("Lemon", "#E9C46A"),
-        ("Mint", "#52B788"),
-        ("Blue", "#5390D9"),
-        ("Purple", "#9D71E8"),
-        ("Dark", "#475569"),
-        ("Slate", "#1E293B")
-    ]
-
     private let macaronBranchColors: [(name: String, hex: String)] = [
         ("Pink", "#FF8FA3"),
         ("Peach", "#FFB5A7"),
@@ -546,21 +530,6 @@ final class StyleInspectorView: NSView {
             picker: branchColorPicker
         )
         solidColorRow = grid.addRow(with: [labeledField(String(localized: "Solid Color"), control: branchSolidColorsStack)])
-
-        let borderLabel = String(localized: "Default Border")
-        configure(themeBorderSegmented, label: borderLabel, options: [
-            String(localized: "Border"), String(localized: "None")
-        ], action: #selector(themeBorderChanged(_:)))
-        themeBorderRow = grid.addRow(with: [labeledField(borderLabel, control: themeBorderSegmented)])
-        themeBorderRow?.isHidden = true
-
-        setupColorPalette(
-            stackView: themeBorderColorsStack,
-            colors: macaronBorderColors.map { ($0.name, Optional($0.hex)) },
-            action: #selector(themeBorderColorSelected(_:))
-        )
-        themeBorderColorRow = grid.addRow(with: [labeledField(String(localized: "Default Color"), control: themeBorderColorsStack)])
-        themeBorderColorRow?.isHidden = true
     }
 
     func scrollToCanvasSettings() {
@@ -668,10 +637,10 @@ final class StyleInspectorView: NSView {
             picker.applyChrome(chrome)
         }
         for control in [shapeSegmented, topicBorderSegmented, fontSizeSegmented, alignmentSegmented, branchSegmented,
-                        branchColorSegmented, themeBorderSegmented, imageSizeSegmented] {
+                        branchColorSegmented, imageSizeSegmented] {
             control.applyChrome(chrome)
         }
-        for stack in [branchSolidColorsStack, themeBorderColorsStack, fillColorsStack, borderColorsStack] {
+        for stack in [branchSolidColorsStack, fillColorsStack, borderColorsStack] {
             for case let button as InspectorColorSwatch in stack.arrangedSubviews {
                 button.applyChrome(chrome)
             }
@@ -717,11 +686,6 @@ final class StyleInspectorView: NSView {
             picker: branchColorPicker
         )
         syncColorWell(branchColorWell, hex: activeBranchHex, fallback: sheet.theme.textHex)
-
-        themeBorderSegmented.selectedSegment = sheet.theme.hasNodeBorder ? 0 : 1
-        themeBorderRow?.isHidden = true
-        themeBorderColorRow?.isHidden = true
-        updateColorStackSelection(stack: themeBorderColorsStack, selectedHex: sheet.theme.nodeBorderHex)
 
         // --- Topic Controls Sync ---
         let selectedCount = canvas.selectedTopicIDs.count
@@ -1032,15 +996,15 @@ final class StyleInspectorView: NSView {
                 return topic.style?.fontSize != Self.targetFontSize(forSegment: segment, defaultSize: defaultSize)
             }
             guard !targets.isEmpty else { return }
+            let targetIDs = Set(targets.map(\.id))
             canvas.performMutation(name: String(localized: "Change Font Size")) { sheet in
-                for target in targets {
-                    let defaultSize = sheet.theme.defaultFontSize(at: depths[target.id] ?? 0)
+                let theme = sheet.theme
+                sheet.updateTopics(withIDs: targetIDs) { topic in
+                    let defaultSize = theme.defaultFontSize(at: depths[topic.id] ?? 0)
                     let newSize = Self.targetFontSize(forSegment: segment, defaultSize: defaultSize)
-                    sheet.updateTopic(withID: target.id) { topic in
-                        var style = topic.style ?? TopicStyle()
-                        style.fontSize = newSize
-                        topic.style = style
-                    }
+                    var style = topic.style ?? TopicStyle()
+                    style.fontSize = newSize
+                    topic.style = style
                 }
             }
         }
@@ -1055,13 +1019,12 @@ final class StyleInspectorView: NSView {
         let run: KeyPath<TextRun, Bool> = sender === boldButton ? \.bold : \.italic
         let enabled = traitState(targets, style: style, run: run) != .on
         let name = String(localized: "Change Text Style")
+        let targetIDs = Set(targets.map(\.id))
         canvas.performMutation(name: name) { sheet in
-            for target in targets {
-                sheet.updateTopic(withID: target.id) { topic in
-                    var overrides = topic.style ?? TopicStyle()
-                    overrides[keyPath: style] = enabled
-                    topic.style = overrides
-                }
+            sheet.updateTopics(withIDs: targetIDs) { topic in
+                var overrides = topic.style ?? TopicStyle()
+                overrides[keyPath: style] = enabled
+                topic.style = overrides
             }
         }
         update(canvas: canvas)
@@ -1100,14 +1063,13 @@ final class StyleInspectorView: NSView {
         if isBatchAll {
             let styledTargets = actionTargets(in: canvas).filter { $0.style?.fillHex != nil }
             guard canvas.sheet.theme.nodeFillHex != hex || !styledTargets.isEmpty else { return }
+            let styledTargetIDs = Set(styledTargets.map(\.id))
             canvas.performMutation(name: String(localized: "Change Fill Color")) { sheet in
                 sheet.theme.nodeFillHex = hex
-                for target in styledTargets {
-                    sheet.updateTopic(withID: target.id) { topic in
-                        guard var style = topic.style else { return }
-                        style.fillHex = nil
-                        topic.style = style == TopicStyle() ? nil : style
-                    }
+                sheet.updateTopics(withIDs: styledTargetIDs) { topic in
+                    guard var style = topic.style else { return }
+                    style.fillHex = nil
+                    topic.style = style == TopicStyle() ? nil : style
                 }
             }
             return
@@ -1115,14 +1077,13 @@ final class StyleInspectorView: NSView {
 
         let targets = actionTargets(in: canvas).filter { $0.style?.fillHex != hex }
         guard !targets.isEmpty else { return }
+        let targetIDs = Set(targets.map(\.id))
 
         canvas.performMutation(name: String(localized: "Change Fill Color")) { sheet in
-            for target in targets {
-                sheet.updateTopic(withID: target.id) { topic in
-                    var style = topic.style ?? TopicStyle()
-                    style.fillHex = hex
-                    topic.style = style == TopicStyle() ? nil : style
-                }
+            sheet.updateTopics(withIDs: targetIDs) { topic in
+                var style = topic.style ?? TopicStyle()
+                style.fillHex = hex
+                topic.style = style == TopicStyle() ? nil : style
             }
         }
     }
@@ -1143,11 +1104,10 @@ final class StyleInspectorView: NSView {
         let styledTopics = actionTargets(in: canvas).filter { $0.style != nil }
         let selection = canvas.selectedTopicIDs
 
+        let styledTopicIDs = Set(styledTopics.map(\.id))
         canvas.performMutation(name: String(localized: "Reset Topic Style")) { sheet in
             sheet.applyTopicOutline(.reset, to: selection)
-            for topic in styledTopics {
-                sheet.updateTopic(withID: topic.id) { $0.style = nil }
-            }
+            sheet.updateTopics(withIDs: styledTopicIDs) { $0.style = nil }
         }
         update(canvas: canvas)
     }
@@ -1208,27 +1168,6 @@ final class StyleInspectorView: NSView {
         canvas.performMutation(name: String(localized: "Change Branch Color")) { sheet in
             sheet.theme.multiColorBranches = false
             sheet.theme.singleBranchHex = hex
-        }
-        update(canvas: canvas)
-    }
-
-    @objc private func themeBorderChanged(_ sender: NSSegmentedControl) {
-        guard let canvas = currentCanvas else { return }
-        let enable = (sender.selectedSegment == 0)
-        canvas.performMutation(name: String(localized: "Toggle Theme Border")) { sheet in
-            sheet.theme.hasNodeBorder = enable
-            if enable && sheet.theme.nodeBorderHex == nil {
-                sheet.theme.nodeBorderHex = sheet.theme.branchHex(at: 0)
-            }
-        }
-        update(canvas: canvas)
-    }
-
-    @objc private func themeBorderColorSelected(_ sender: InspectorColorSwatch) {
-        guard let canvas = currentCanvas, let hex = sender.hex else { return }
-        canvas.performMutation(name: String(localized: "Change Border Color")) { sheet in
-            sheet.theme.nodeBorderHex = hex
-            sheet.theme.hasNodeBorder = true
         }
         update(canvas: canvas)
     }

@@ -202,6 +202,10 @@ final class NodeEditorTextView: NSTextView, NSTextViewDelegate {
         notifyTextChangeIfNeeded()
     }
 
+    func textDidEndEditing(_ notification: Notification) {
+        onCommit?()
+    }
+
     private func notifyTextChangeIfNeeded() {
         let current = self.string
         guard current != lastReportedText else { return }
@@ -211,20 +215,32 @@ final class NodeEditorTextView: NSTextView, NSTextViewDelegate {
 
     // MARK: - Clipboard
 
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(NSText.paste(_:)) {
+            let pasteboard = NSPasteboard.general
+            if pasteboard.availableType(from: [MindrrCanvasView.topicsPasteboardType]) != nil
+                || (canvasView as? MindrrCanvasView)?.canPasteImage(from: pasteboard) == true {
+                return true
+            }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func paste(_ sender: Any?) {
         let pasteboard = NSPasteboard.general
+        let canvas = canvasView as? MindrrCanvasView
         if pasteboard.availableType(from: [MindrrCanvasView.topicsPasteboardType]) != nil
-            || pasteboard.data(forType: .png) != nil || pasteboard.data(forType: .tiff) != nil {
-            (canvasView as? MindrrCanvasView)?.commitEditing()
-            (canvasView as? MindrrCanvasView)?.paste(sender)
+            || canvas?.canPasteImage(from: pasteboard) == true {
+            canvas?.commitEditing()
+            canvas?.paste(sender)
             return
         }
 
         if let str = pasteboard.string(forType: .string) {
             let lines = str.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             if lines.count > 1 {
-                (canvasView as? MindrrCanvasView)?.commitEditing()
-                (canvasView as? MindrrCanvasView)?.paste(sender)
+                canvas?.commitEditing()
+                canvas?.paste(sender)
                 return
             }
         }

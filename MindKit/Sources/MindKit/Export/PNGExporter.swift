@@ -41,8 +41,10 @@ public enum PNGExporter {
 
         let pixelWidth = Int((bounds.width * scale).rounded(.up))
         let pixelHeight = Int((bounds.height * scale).rounded(.up))
-        // Cap max dimensions to protect against OOM
-        guard pixelWidth > 0, pixelHeight > 0, pixelWidth <= 32_768, pixelHeight <= 32_768 else { return nil }
+        // Cap max dimensions and total pixels (100M px ≈ 400 MB RGBA) to protect against OOM
+        guard pixelWidth > 0, pixelHeight > 0,
+              pixelWidth <= 32_768, pixelHeight <= 32_768,
+              pixelWidth * pixelHeight <= 100_000_000 else { return nil }
 
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
@@ -74,15 +76,6 @@ public enum PNGExporter {
         renderer.draw(sheet: exportSheet, layout: exportLayout, in: ctx)
 
         guard let image = ctx.makeImage() else { return nil }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            data,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return data as Data
+        return ImportedMarkerIcon.encodePNG(image)
     }
 }

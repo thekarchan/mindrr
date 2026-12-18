@@ -571,8 +571,34 @@ public struct Sheet: Codable, Identifiable, Hashable, Sendable {
     ///
     /// Changes propagate upwards to keep the sheet struct purely value-typed.
     public mutating func updateTopic(withID targetID: UUID, _ transform: (inout Topic) -> Void) {
-        guard let path = treePath(containing: targetID) else { return }
-        self[keyPath: path] = self[keyPath: path].updatingTopic(withID: targetID, transform)
+        if let updated = root.updatingTopicIfPresent(withID: targetID, transform) {
+            root = updated
+            return
+        }
+        for index in additionalRoots.indices {
+            if let updated = additionalRoots[index].topic.updatingTopicIfPresent(withID: targetID, transform) {
+                additionalRoots[index].topic = updated
+                return
+            }
+        }
+        for index in summaries.indices {
+            if let updated = summaries[index].summaryTopic.updatingTopicIfPresent(withID: targetID, transform) {
+                summaries[index].summaryTopic = updated
+                return
+            }
+        }
+    }
+
+    /// Mutates all nodes matching `targetIDs` in a single pass across the sheet (O(N) instead of O(K·N)).
+    public mutating func updateTopics(withIDs targetIDs: Set<UUID>, _ transform: (inout Topic) -> Void) {
+        guard !targetIDs.isEmpty else { return }
+        root = root.updatingTopics(withIDs: targetIDs, transform)
+        for index in additionalRoots.indices {
+            additionalRoots[index].topic = additionalRoots[index].topic.updatingTopics(withIDs: targetIDs, transform)
+        }
+        for index in summaries.indices {
+            summaries[index].summaryTopic = summaries[index].summaryTopic.updatingTopics(withIDs: targetIDs, transform)
+        }
     }
 
     /// Applies a visual preset while preserving the sheet's branch settings and independent type sizes.

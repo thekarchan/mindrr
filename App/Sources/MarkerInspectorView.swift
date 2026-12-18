@@ -238,14 +238,24 @@ final class MarkerInspectorView: NSView {
         return canvas.sheet.topic(withID: id)?.markers ?? []
     }
 
+    private struct NamedArtworkKey: Hashable {
+        let name: String
+        let artwork: ImportedMarkerIcon.ArtworkKey
+        init(_ icon: ImportedMarkerIcon) {
+            self.name = icon.name
+            self.artwork = icon.artworkKey
+        }
+    }
+
     private func updateSelection() {
         let selected = selectedMarkers
         let active = selected.compactMap { marker -> ImportedMarkerIcon? in
             guard case .custom(let id) = marker else { return nil }
             return canvas?.sheet.markerIcons?[id]
         }
+        let activeKeys = Set(active.map(NamedArtworkKey.init))
         let available = active + MarkerPaletteUsage.libraryIcons.filter { icon in
-            !active.contains { sameArtwork($0, icon) }
+            !activeKeys.contains(NamedArtworkKey(icon))
         }
         let displayed = Array(available.prefix(customLimit))
         customGrid.isHidden = displayed.isEmpty
@@ -257,15 +267,11 @@ final class MarkerInspectorView: NSView {
         }
         for button in markerButtons {
             if let icon = button.importedIcon {
-                button.setSelected(active.contains { sameArtwork($0, icon) })
+                button.setSelected(activeKeys.contains(NamedArtworkKey(icon)))
             } else {
                 button.setSelected(selected.contains(button.marker))
             }
         }
-    }
-
-    private func sameArtwork(_ lhs: ImportedMarkerIcon, _ rhs: ImportedMarkerIcon) -> Bool {
-        lhs.name == rhs.name && lhs.tintHex == rhs.tintHex && lhs.pngData == rhs.pngData
     }
 
     func update(canvas: MindrrCanvasView?) {

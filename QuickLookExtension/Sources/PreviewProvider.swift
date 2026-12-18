@@ -37,8 +37,8 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
             return sheet.flatMap { renderPreview(of: $0, resources: package.resources) }
         }
 
-        let entries = try ZipArchive.readEntries(from: archive)
-        if let embedded = entries["Thumbnails/thumbnail.png"], imageSize(of: embedded) != nil {
+        let thumbnailEntries = try ZipArchive.readEntries(from: archive, matching: { $0 == "Thumbnails/thumbnail.png" })
+        if let embedded = thumbnailEntries["Thumbnails/thumbnail.png"], imageSize(of: embedded) != nil {
             return embedded
         }
         let imported = try XMindFormat.readWithReport(archiveData: archive)

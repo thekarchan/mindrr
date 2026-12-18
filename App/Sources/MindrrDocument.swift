@@ -27,6 +27,7 @@ final class MindrrDocument: NSDocument {
     private var customFolderAccess: SecurityScopedFolder?
     private var firstSaveCompletions: [(Error?) -> Void] = []
     private var openingLayout: (sheetID: UUID, result: LayoutResult)?
+    private var lastPreviewSheet: Sheet?
     private(set) var isFreshUntitledCanvas = false
     private(set) var hasUserModifications = false
     private var isApplyingTitleLocationSave = false
@@ -45,6 +46,10 @@ final class MindrrDocument: NSDocument {
     }
 
     override class var autosavesInPlace: Bool { true }
+
+    override func canAsynchronouslyWrite(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) -> Bool {
+        true
+    }
 
     override var displayName: String! {
         get {
@@ -708,29 +713,38 @@ final class MindrrDocument: NSDocument {
     }
 
     override func data(ofType typeName: String) throws -> Data {
-        // Attempt to render 480px thumbnail preview; failure must not block saving.
-        var preview = self.previewPNG
-        if let sheet = mindDocument.firstSheet {
+        // Snapshot immutable model values on the main thread, then unblock UI so layout, PNG preview, and ZIP run off-main.
+        let documentSnapshot = mindDocument
+        let resourcesSnapshot = resources
+        let existingPreview = previewPNG
+        let cachedPreviewSheet = lastPreviewSheet
+        unblockUserInteraction()
+
+        var preview = existingPreview
+        if let sheet = documentSnapshot.firstSheet, sheet != cachedPreviewSheet || preview == nil {
             let measurer = CoreTextMeasurer(fontName: sheet.theme.fontName)
             let layout = TreeLayout().layout(sheet: sheet, measurer: measurer)
             let maxDimension = max(layout.bounds.width, layout.bounds.height)
             if maxDimension > 0 {
                 let targetScale = min(2.0, 480.0 / maxDimension)
-                if let png = BitmapRenderer.pngData(sheet: sheet, layout: layout, scale: targetScale, resources: resources) {
+                if let png = BitmapRenderer.pngData(sheet: sheet, layout: layout, scale: targetScale, resources: resourcesSnapshot) {
                     preview = png
-                    self.previewPNG = png
+                    DispatchQueue.main.async { [weak self] in
+                        self?.previewPNG = png
+                        self?.lastPreviewSheet = sheet
+                    }
                 }
             }
         }
 
         if Self.xmindFileTypes.contains(typeName) {
-            return try XMindFormat.write(document: mindDocument, previewPNG: preview, resources: resources)
+            return try XMindFormat.write(document: documentSnapshot, previewPNG: preview, resources: resourcesSnapshot)
         }
 
         return try DocumentStore.makeArchive(
-            document: mindDocument,
+            document: documentSnapshot,
             previewPNG: preview,
-            resources: resources
+            resources: resourcesSnapshot
         )
     }
 

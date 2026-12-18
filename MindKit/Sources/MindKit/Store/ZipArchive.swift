@@ -61,7 +61,10 @@ public enum ZipArchive {
     /// `unzip(1)`, and third-party mind mapping applications.
     public static func create(entries: [Entry]) throws -> Data {
         var archive = Data()
+        let estimatedPayload = entries.reduce(0) { $0 + $1.data.count + $1.path.utf8.count + 64 }
+        archive.reserveCapacity(estimatedPayload)
         var centralDirectory = Data()
+        centralDirectory.reserveCapacity(entries.count * 64)
 
         for entry in entries {
             let localHeaderOffset = UInt32(archive.count)
@@ -71,7 +74,7 @@ public enum ZipArchive {
 
             let (compressedData, actualMethod): (Data, CompressionMethod)
             if entry.compressionMethod == .deflate && uncompressedSize > 0 {
-                if let deflated = deflateData(entry.data) {
+                if let deflated = deflateData(entry.data), deflated.count < entry.data.count {
                     compressedData = deflated
                     actualMethod = .deflate
                 } else {
@@ -249,7 +252,8 @@ public enum ZipArchive {
             switch methodRaw {
             case CompressionMethod.store.rawValue:
                 guard compressedSize == uncompressedSize else { throw Error.invalidArchive("Invalid stored size") }
-                unpackedData = rawData
+                // Detach from the backing archive buffer so retaining one stored entry doesn't pin the whole ZIP in RAM.
+                unpackedData = Data(rawData)
             case CompressionMethod.deflate.rawValue:
                 guard let inflated = inflateData(rawData, expectedSize: uncompressedSize) else {
                     throw Error.decompressionFailed("Failed to decompress entry '\(path)'")
@@ -359,6 +363,7 @@ public enum ZipArchive {
 
         guard data.count <= Int(UInt32.max) else { return nil }
         var output = Data()
+        output.reserveCapacity(min(expectedSize, 4 * 1024 * 1024))
         var buffer = Data(count: 64 * 1024)
         let status = data.withUnsafeBytes { input in
             stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: Bytef.self).baseAddress)

@@ -512,15 +512,17 @@ public extension Topic {
 public extension Topic {
     /// Returns the path of topics from `self` down to `targetID`, or `nil` if not found in this subtree.
     func path(to targetID: UUID) -> [Topic]? {
-        if self.id == targetID {
-            return [self]
-        }
-        for child in children {
-            if let childPath = child.path(to: targetID) {
-                return [self] + childPath
+        var stack: [Topic] = []
+        func dfs(_ node: Topic) -> Bool {
+            stack.append(node)
+            if node.id == targetID { return true }
+            for child in node.children {
+                if dfs(child) { return true }
             }
+            stack.removeLast()
+            return false
         }
-        return nil
+        return dfs(self) ? stack : nil
     }
 
     /// Returns all topics in this subtree at a relative depth from `self` (self is depth 0).
@@ -582,12 +584,20 @@ public extension Topic {
             return bestSibling.id
         }
 
-        // 2. Branch scope at the same depth in branchRoot
+        // 2. Branch scope at the same depth in branchRoot (single-pass O(B) traversal, pruning deleted subtrees)
         let relativeDepth = depth - 1
-        let branchLevelTopics = branchRoot.topics(atRelativeDepth: relativeDepth).filter { candidate in
-            !targetIDs.contains(candidate.id) &&
-            (branchRoot.path(to: candidate.id)?.allSatisfy { !targetIDs.contains($0.id) } ?? false)
+        var branchLevelTopics: [Topic] = []
+        func collectSurviving(_ node: Topic, remainingDepth: Int) {
+            guard !targetIDs.contains(node.id) else { return }
+            if remainingDepth == 0 {
+                branchLevelTopics.append(node)
+                return
+            }
+            for child in node.children {
+                collectSurviving(child, remainingDepth: remainingDepth - 1)
+            }
         }
+        collectSurviving(branchRoot, remainingDepth: relativeDepth)
         if let bestBranchTopic = mostRecentCandidate(branchLevelTopics) {
             return bestBranchTopic.id
         }

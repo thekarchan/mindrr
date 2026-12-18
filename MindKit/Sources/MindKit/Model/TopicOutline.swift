@@ -105,8 +105,11 @@ public extension Sheet {
     }
 
     private static func clearDescendantOutlineOverrides(in topic: inout Topic, change: TopicOutlineChange) {
+        guard !topic.children.isEmpty else { return }
         for i in topic.children.indices {
-            change.apply(to: &topic.children[i], clearingOverride: true)
+            if topic.children[i].style != nil {
+                change.apply(to: &topic.children[i], clearingOverride: true)
+            }
             clearDescendantOutlineOverrides(in: &topic.children[i], change: change)
         }
     }

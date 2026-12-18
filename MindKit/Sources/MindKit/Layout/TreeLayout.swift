@@ -22,6 +22,8 @@ public struct LayoutResult: Sendable {
     public var summaryBrackets: [UUID: CGRect]
     /// Topic IDs of the root topic of each summary.
     public var summaryTopicIDs: Set<UUID> = []
+    /// Parent IDs of summary bracket entries, precomputed for O(1) connector skipping.
+    var summaryBracketParentIDs: Set<UUID> = []
     /// Topic id -> attached image height in layout space.
     public var imageHeights: [UUID: CGFloat] = [:]
     public fileprivate(set) var centralTopicIDs: [UUID] = []
@@ -45,7 +47,7 @@ public struct LayoutResult: Sendable {
         public let hiddenChildCount: Int
     }
 
-    struct NotePreview: Sendable {
+    struct NotePreview: Sendable, Equatable {
         let text: String
         let isExpanded: Bool
     }
@@ -78,6 +80,18 @@ public struct LayoutResult: Sendable {
 
     public func frame(of id: UUID) -> CGRect? { frames[id] }
 
+    /// Fast axis-aligned bounding box covering a topic's connector to its parent (including any fishbone joint).
+    public func connectorQuickBounds(for childID: UUID) -> CGRect? {
+        guard let parentID = parents[childID],
+              let parentFrame = frames[parentID],
+              let childFrame = frames[childID] else { return nil }
+        var rect = parentFrame.union(childFrame)
+        if let joint = fishboneJoints[childID] {
+            rect = rect.union(CGRect(origin: joint, size: .zero))
+        }
+        return rect
+    }
+
     fileprivate mutating func add(_ layout: LayoutResult, translatedBy delta: CGPoint) {
         func offset(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: delta.x, dy: delta.y) }
         frames.merge(layout.frames.mapValues(offset)) { first, _ in first }
@@ -87,6 +101,7 @@ public struct LayoutResult: Sendable {
         imageHeights.merge(layout.imageHeights) { first, _ in first }
         summaryBrackets.merge(layout.summaryBrackets.mapValues(offset)) { first, _ in first }
         summaryTopicIDs.formUnion(layout.summaryTopicIDs)
+        summaryBracketParentIDs.formUnion(layout.summaryBracketParentIDs)
         topicsWithNotes.formUnion(layout.topicsWithNotes)
         notePreviews.merge(layout.notePreviews) { first, _ in first }
         topicDisclosures.merge(layout.topicDisclosures.mapValues {
@@ -393,6 +408,7 @@ public struct TreeLayout {
         if let primaryTopicID = summary.topicIDs.first {
             result.parents[summary.summaryTopic.id] = primaryTopicID
             result.parents[summary.id] = summary.summaryTopic.id
+            result.summaryBracketParentIDs.insert(summary.summaryTopic.id)
         }
     }
 
@@ -519,7 +535,9 @@ public struct TreeLayout {
                 let sizingNote = isExpanded && !reservesNoteSpace ? note : preview
                 noteHeight = ceil(measurer.measure(RichText(sizingNote), fontSize: content.noteFontSize, maxWidth: noteWidth).height)
                 if reservesNoteSpace {
-                    let fullHeight = ceil(measurer.measure(RichText(note), fontSize: content.noteFontSize, maxWidth: noteWidth).height)
+                    let fullHeight = noteWidth == preferredNoteWidth
+                        ? ceil(noteSize.height)
+                        : ceil(measurer.measure(RichText(note), fontSize: content.noteFontSize, maxWidth: noteWidth).height)
                     noteExpansion = max(0, fullHeight - noteHeight)
                 }
             } else if noteWidth != preferredNoteWidth {
@@ -657,38 +675,41 @@ public struct TreeLayout {
                   fontSizes: fontSizes, measurer: measurer, expandedNoteIDs: expandedNoteIDs, into: &result)
             subtreeBounds = subtreeBounds.union(child.placedBounds)
 
-            if placedSummaryIDs.count < summaries.count {
-                let nodeIDs = result.treePositions == nil ? collectNodeIDs(of: node) : nil
-                for summary in summaries where !placedSummaryIDs.contains(summary.id) {
-                    // Place a group as soon as its last child is ready, so later siblings reserve room for it.
-                    if !summary.topicIDs.contains(node.id),
-                       summary.topicIDs.allSatisfy({ result.frames[$0] != nil && contains($0, in: node, positions: result.treePositions, fallback: nodeIDs) }) {
-                        layoutSingleSummary(summary, fontSizes: fontSizes, measurer: measurer,
-                                            expandedNoteIDs: expandedNoteIDs, isLeft: direction == .left, into: &result)
-                        placedSummaryIDs.insert(summary.id)
-                    }
-                }
-            }
+            placeReadySummaries(for: node, excludingSelf: true, direction: direction,
+                                summaries: summaries, placedSummaryIDs: &placedSummaryIDs,
+                                fontSizes: fontSizes, measurer: measurer, expandedNoteIDs: expandedNoteIDs, into: &result)
 
-            if direction == .down || direction == .up {
-                let childMaxX = branchBoundingMax(child: child, summaries: summaries, placedSummaryIDs: placedSummaryIDs, result: result, isBreadthY: false)
-                cursor = max(cursor + child.extent + breadthGap, childMaxX + breadthGap)
-            } else {
-                let childMaxY = branchBoundingMax(child: child, summaries: summaries, placedSummaryIDs: placedSummaryIDs, result: result, isBreadthY: true)
-                cursor = max(cursor + child.extent + breadthGap, childMaxY + breadthGap)
-            }
+            let isBreadthY = direction != .down && direction != .up
+            let childMax = branchBoundingMax(child: child, summaries: summaries, placedSummaryIDs: placedSummaryIDs, result: result, isBreadthY: isBreadthY)
+            cursor = max(cursor + child.extent + breadthGap, childMax + breadthGap)
         }
 
         node.placedBounds = subtreeBounds
         if result.treePositions != nil { result.subtreeBounds[node.id] = subtreeBounds }
-        if placedSummaryIDs.count < summaries.count {
-            let nodeIDs = result.treePositions == nil ? collectNodeIDs(of: node) : nil
-            for summary in summaries where !placedSummaryIDs.contains(summary.id) {
-                if summary.topicIDs.allSatisfy({ result.frames[$0] != nil && contains($0, in: node, positions: result.treePositions, fallback: nodeIDs) }) {
-                    layoutSingleSummary(summary, fontSizes: fontSizes, measurer: measurer,
-                                        expandedNoteIDs: expandedNoteIDs, isLeft: direction == .left, into: &result)
-                    placedSummaryIDs.insert(summary.id)
-                }
+        placeReadySummaries(for: node, excludingSelf: false, direction: direction,
+                            summaries: summaries, placedSummaryIDs: &placedSummaryIDs,
+                            fontSizes: fontSizes, measurer: measurer, expandedNoteIDs: expandedNoteIDs, into: &result)
+    }
+
+    private func placeReadySummaries(
+        for node: LayoutNode,
+        excludingSelf: Bool,
+        direction: Direction,
+        summaries: [Summary],
+        placedSummaryIDs: inout Set<UUID>,
+        fontSizes: TopicFontSizes,
+        measurer: TextMeasuring,
+        expandedNoteIDs: Set<UUID>?,
+        into result: inout LayoutResult
+    ) {
+        guard placedSummaryIDs.count < summaries.count else { return }
+        let nodeIDs = result.treePositions == nil ? collectNodeIDs(of: node) : nil
+        for summary in summaries where !placedSummaryIDs.contains(summary.id) {
+            if excludingSelf && summary.topicIDs.contains(node.id) { continue }
+            if summary.topicIDs.allSatisfy({ result.frames[$0] != nil && contains($0, in: node, positions: result.treePositions, fallback: nodeIDs) }) {
+                layoutSingleSummary(summary, fontSizes: fontSizes, measurer: measurer,
+                                    expandedNoteIDs: expandedNoteIDs, isLeft: direction == .left, into: &result)
+                placedSummaryIDs.insert(summary.id)
             }
         }
     }
@@ -714,19 +735,15 @@ public struct TreeLayout {
 
         for child in root.children {
             result.parents[child.id] = root.id
-            if child.branchIndex.isMultiple(of: 2) {
-                place(child, leading: frame.maxX + config.horizontalGap, crossStart: rightCursor, direction: .right,
-                      summaries: summaries, placedSummaryIDs: &placedSummaryIDs,
-                      fontSizes: fontSizes, measurer: measurer, expandedNoteIDs: expandedNoteIDs, into: &result)
-                let branchMaxY = branchBoundingMax(child: child, summaries: summaries, placedSummaryIDs: placedSummaryIDs, result: result, isBreadthY: true)
-                rightCursor = max(rightCursor + child.extent + config.verticalGap, branchMaxY + config.verticalGap)
-            } else {
-                place(child, leading: frame.minX - config.horizontalGap, crossStart: leftCursor, direction: .left,
-                      summaries: summaries, placedSummaryIDs: &placedSummaryIDs,
-                      fontSizes: fontSizes, measurer: measurer, expandedNoteIDs: expandedNoteIDs, into: &result)
-                let branchMaxY = branchBoundingMax(child: child, summaries: summaries, placedSummaryIDs: placedSummaryIDs, result: result, isBreadthY: true)
-                leftCursor = max(leftCursor + child.extent + config.verticalGap, branchMaxY + config.verticalGap)
-            }
+            let isRight = child.branchIndex.isMultiple(of: 2)
+            let leading = isRight ? frame.maxX + config.horizontalGap : frame.minX - config.horizontalGap
+            let crossStart = isRight ? rightCursor : leftCursor
+            place(child, leading: leading, crossStart: crossStart, direction: isRight ? .right : .left,
+                  summaries: summaries, placedSummaryIDs: &placedSummaryIDs,
+                  fontSizes: fontSizes, measurer: measurer, expandedNoteIDs: expandedNoteIDs, into: &result)
+            let branchMaxY = branchBoundingMax(child: child, summaries: summaries, placedSummaryIDs: placedSummaryIDs, result: result, isBreadthY: true)
+            let nextCursor = max(crossStart + child.extent + config.verticalGap, branchMaxY + config.verticalGap)
+            if isRight { rightCursor = nextCursor } else { leftCursor = nextCursor }
         }
     }
 
@@ -885,11 +902,18 @@ public struct TreeLayout {
     private func resolveCollisions(into result: inout LayoutResult) {
         let maxPasses = 10
         let rootID = result.order.first
+        var childrenByParent: [UUID: [UUID]]?
         for _ in 0..<maxPasses {
             guard let (idA, idB) = CollisionSearch.firstPair(in: result),
                   let frameA = result.frames[idA], let frameB = result.frames[idB] else { break }
+            if childrenByParent == nil {
+                var map: [UUID: [UUID]] = [:]
+                map.reserveCapacity(result.parents.count)
+                for (child, parent) in result.parents { map[parent, default: []].append(child) }
+                childrenByParent = map
+            }
             let branchB = findBranchRoot(for: idB, rootID: rootID, in: result)
-            let subtreeB = collectSubtreeAndSummaries(from: branchB, in: result)
+            let subtreeB = collectSubtreeAndSummaries(from: branchB, children: childrenByParent ?? [:])
 
             switch result.structure {
             case .fishbone:
@@ -916,9 +940,7 @@ public struct TreeLayout {
         return current
     }
 
-    private func collectSubtreeAndSummaries(from root: UUID, in result: LayoutResult) -> Set<UUID> {
-        var children: [UUID: [UUID]] = [:]
-        for (child, parent) in result.parents { children[parent, default: []].append(child) }
+    private func collectSubtreeAndSummaries(from root: UUID, children: [UUID: [UUID]]) -> Set<UUID> {
         var subtree: Set<UUID> = [root]
         var queue = [root]
         var index = 0

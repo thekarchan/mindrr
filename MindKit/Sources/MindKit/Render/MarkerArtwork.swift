@@ -267,17 +267,43 @@ public enum MarkerArtwork {
         return (shapes, nil)
     }
 
+    private struct NumberLabelKey: Hashable {
+        let value: Int
+        let isLight: Bool
+    }
+
+    private static let numberLabelLock = NSLock()
+    private static var numberLabelCache: [NumberLabelKey: NumberLabel] = [:]
+    private static let badgeDiscPath: CGPath = circle(radius: 7.4)
+
+    private static func cachedNumberLabel(value: Int, isLight: Bool) -> NumberLabel {
+        let key = NumberLabelKey(value: value, isLight: isLight)
+        numberLabelLock.lock()
+        if let cached = numberLabelCache[key] {
+            numberLabelLock.unlock()
+            return cached
+        }
+        numberLabelLock.unlock()
+        let ink = CGColor(gray: isLight ? 1 : 0, alpha: 1)
+        let label = NumberLabel(value: value, color: ink)
+        numberLabelLock.lock()
+        if numberLabelCache.count >= 256 { numberLabelCache.removeAll(keepingCapacity: true) }
+        numberLabelCache[key] = label
+        numberLabelLock.unlock()
+        return label
+    }
+
     private static func badge(_ value: Int, background: CGColor) -> (shapes: [Shape], number: NumberLabel?) {
         let accent = HexColor.cgColor(Marker.numberColorHex(value)) ?? CGColor(gray: 0.5, alpha: 1)
         let surface = SRGB(accent).over(SRGB(background), alpha: 0.42)
         let lightContrast = 1.05 / (surface.luminance + 0.05)
         let darkContrast = (surface.luminance + 0.05) / 0.05
-        let ink = lightContrast >= darkContrast ? CGColor(gray: 1, alpha: 1) : CGColor(gray: 0, alpha: 1)
-        let disc = circle(radius: 7.4)
+        let isLight = lightContrast >= darkContrast
+        let disc = badgeDiscPath
         return ([
             Shape(path: disc, color: surface.cgColor, strokeWidth: nil),
             Shape(path: disc, color: accent, strokeWidth: 0.85)
-        ], NumberLabel(value: value, color: ink))
+        ], cachedNumberLabel(value: value, isLight: isLight))
     }
 
     private static func circle(x: CGFloat = 8, y: CGFloat = 8, radius: CGFloat) -> CGPath {

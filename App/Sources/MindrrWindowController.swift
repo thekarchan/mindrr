@@ -530,13 +530,12 @@ final class MindrrWindowController: NSWindowController {
     @objc func selectNodeColorFromMenu(_ sender: NSMenuItem) {
         guard let canvas = canvasView else { return }
         let hex = sender.representedObject as? String
+        let targetIDs = canvas.selectedTopicIDs
         canvas.performMutation(name: String(localized: "Change Fill Color")) { sheet in
-            for targetID in canvas.selectedTopicIDs {
-                sheet.updateTopic(withID: targetID) { topic in
-                    var st = topic.style ?? TopicStyle()
-                    st.fillHex = hex
-                    topic.style = st
-                }
+            sheet.updateTopics(withIDs: targetIDs) { topic in
+                var st = topic.style ?? TopicStyle()
+                st.fillHex = hex
+                topic.style = st
             }
         }
     }
@@ -584,8 +583,8 @@ final class MindrrWindowController: NSWindowController {
         if menuItem.action == #selector(selectTextAlignmentFromMenu(_:)) {
             guard let canvas = canvasView, let raw = menuItem.representedObject as? String,
                   let alignment = TopicTextAlignment(rawValue: raw) else { return false }
-            let targets = canvas.selectedTopicIDs.compactMap { canvas.sheet.topic(withID: $0) }
-            let currentAlignment = targets.first?.textAlignment ?? .left
+            let firstTarget = canvas.selectedTopicIDs.first.flatMap { canvas.sheet.topic(withID: $0) }
+            let currentAlignment = firstTarget?.textAlignment ?? .left
             menuItem.state = (currentAlignment == alignment) ? .on : .off
             return true
         }
@@ -600,63 +599,87 @@ final class MindrrWindowController: NSWindowController {
     }
 
     private func exportLayout(for sheet: Sheet) -> LayoutResult {
-        TreeLayout().layout(sheet: sheet, measurer: CoreTextMeasurer(fontName: sheet.theme.fontName))
+        if let canvas = canvasView,
+           canvas.sheet == sheet,
+           canvas.editingTopicID == nil,
+           !canvas.layoutResult.order.isEmpty {
+            return canvas.layoutResult
+        }
+        return TreeLayout().layout(sheet: sheet, measurer: CoreTextMeasurer(fontName: sheet.theme.fontName))
     }
 
-    @objc func exportPNG(_ sender: Any?) {
+    private func presentExportPanel(
+        fileExtension: String,
+        contentTypes: [UTType] = [],
+        accessoryView: NSView? = nil,
+        action: @escaping (MindrrDocument, Sheet, URL) -> Void
+    ) {
         guard let doc = document as? MindrrDocument,
               let sheet = activeSheet,
               let window else { return }
-
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "\(doc.displayName ?? doc.defaultDraftName()).png"
-
-        panel.beginSheetModal(for: window) { [self] response in
+        if !contentTypes.isEmpty { panel.allowedContentTypes = contentTypes }
+        panel.nameFieldStringValue = "\(doc.displayName ?? doc.defaultDraftName()).\(fileExtension)"
+        panel.accessoryView = accessoryView
+        panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
-            try? DiagnosticLogStore.shared.track("Export PNG") {
-                guard let data = PNGExporter.data(sheet: sheet, layout: exportLayout(for: sheet), scale: 2, resources: doc.resources) else {
-                    throw FileConversionError.imageEncodingFailed
+            action(doc, sheet, url)
+        }
+    }
+
+    private func presentImportPanel(
+        contentTypes: [UTType] = [],
+        action: @escaping (URL) -> Void
+    ) {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        if !contentTypes.isEmpty { panel.allowedContentTypes = contentTypes }
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            action(url)
+        }
+    }
+
+    @objc func exportPNG(_ sender: Any?) {
+        presentExportPanel(fileExtension: "png", contentTypes: [.png]) { [self] doc, sheet, url in
+            let layout = exportLayout(for: sheet)
+            let resources = doc.resources
+            Task.detached(priority: .userInitiated) {
+                try? DiagnosticLogStore.shared.track("Export PNG") {
+                    guard let data = PNGExporter.data(sheet: sheet, layout: layout, scale: 2, resources: resources) else {
+                        throw FileConversionError.imageEncodingFailed
+                    }
+                    try data.write(to: url, options: .atomic)
                 }
-                try data.write(to: url)
             }
         }
     }
 
     @objc func exportPDF(_ sender: Any?) {
-        guard let doc = document as? MindrrDocument,
-              let sheet = activeSheet,
-              let window else { return }
-
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = "\(doc.displayName ?? doc.defaultDraftName()).pdf"
-
-        panel.beginSheetModal(for: window) { [self] response in
-            guard response == .OK, let url = panel.url else { return }
-            try? DiagnosticLogStore.shared.track("Export PDF") {
-                guard let data = PDFExporter.data(sheet: sheet, layout: exportLayout(for: sheet), resources: doc.resources) else {
-                    throw FileConversionError.imageEncodingFailed
+        presentExportPanel(fileExtension: "pdf", contentTypes: [.pdf]) { [self] doc, sheet, url in
+            let layout = exportLayout(for: sheet)
+            let resources = doc.resources
+            Task.detached(priority: .userInitiated) {
+                try? DiagnosticLogStore.shared.track("Export PDF") {
+                    guard let data = PDFExporter.data(sheet: sheet, layout: layout, resources: resources) else {
+                        throw FileConversionError.imageEncodingFailed
+                    }
+                    try data.write(to: url, options: .atomic)
                 }
-                try data.write(to: url)
             }
         }
     }
 
     @objc func exportSVG(_ sender: Any?) {
-        guard let doc = document as? MindrrDocument,
-              let sheet = activeSheet,
-              let window else { return }
-
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.svg]
-        panel.nameFieldStringValue = "\(doc.displayName ?? doc.defaultDraftName()).svg"
-
-        panel.beginSheetModal(for: window) { [self] response in
-            guard response == .OK, let url = panel.url else { return }
-            try? DiagnosticLogStore.shared.track("Export SVG") {
-                let svg = SVGExporter.export(sheet: sheet, layout: exportLayout(for: sheet), resources: doc.resources)
-                try svg.write(to: url, atomically: true, encoding: .utf8)
+        presentExportPanel(fileExtension: "svg", contentTypes: [.svg]) { [self] doc, sheet, url in
+            let layout = exportLayout(for: sheet)
+            let resources = doc.resources
+            Task.detached(priority: .userInitiated) {
+                try? DiagnosticLogStore.shared.track("Export SVG") {
+                    let svg = SVGExporter.export(sheet: sheet, layout: layout, resources: resources)
+                    try svg.write(to: url, atomically: true, encoding: .utf8)
+                }
             }
         }
     }
@@ -670,13 +693,6 @@ final class MindrrWindowController: NSWindowController {
     }
 
     private func exportMarkdown(defaultStyle: MarkdownFormat.Style) {
-        guard let doc = document as? MindrrDocument,
-              let sheet = activeSheet, let window else { return }
-
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = "\(doc.displayName ?? doc.defaultDraftName()).md"
-
         let accessoryView = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 38))
         let formatLabel = NSTextField(labelWithString: String(localized: "Format:"))
         formatLabel.frame = NSRect(x: 0, y: 9, width: 60, height: 20)
@@ -692,10 +708,8 @@ final class MindrrWindowController: NSWindowController {
         seg.frame = NSRect(x: 68, y: 7, width: 250, height: 24)
         seg.selectedSegment = (defaultStyle == .list) ? 1 : 0
         accessoryView.addSubview(seg)
-        panel.accessoryView = accessoryView
 
-        panel.beginSheetModal(for: window) { response in
-            guard response == .OK, let url = panel.url else { return }
+        presentExportPanel(fileExtension: "md", contentTypes: [.plainText], accessoryView: accessoryView) { _, sheet, url in
             let style: MarkdownFormat.Style = (seg.selectedSegment == 1) ? .list : .headings
             try? DiagnosticLogStore.shared.track("Export Markdown") {
                 let md = sheet.centralTopics.map { MarkdownFormat.export(topic: $0, style: style) }.joined(separator: "\n\n")
@@ -713,14 +727,7 @@ final class MindrrWindowController: NSWindowController {
     }
 
     @objc func exportOPML(_ sender: Any?) {
-        guard let doc = document as? MindrrDocument,
-              let sheet = activeSheet, let window else { return }
-
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(doc.displayName ?? doc.defaultDraftName()).opml"
-
-        panel.beginSheetModal(for: window) { response in
-            guard response == .OK, let url = panel.url else { return }
+        presentExportPanel(fileExtension: "opml") { _, sheet, url in
             try? DiagnosticLogStore.shared.track("Export OPML") {
                 let opml = OPMLFormat.export(sheet: sheet)
                 try opml.write(to: url, atomically: true, encoding: .utf8)
@@ -730,34 +737,30 @@ final class MindrrWindowController: NSWindowController {
 
     @objc func exportXMind(_ sender: Any?) {
         guard let doc = document as? MindrrDocument,
-              let sheet = doc.mindDocument.firstSheet,
-              let window else { return }
-
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(doc.displayName ?? doc.defaultDraftName()).xmind"
-
-        panel.beginSheetModal(for: window) { [self] response in
-            guard response == .OK, let url = panel.url else { return }
-            do {
-                try DiagnosticLogStore.shared.track("Export XMind") {
-                    let preview = BitmapRenderer.pngData(sheet: sheet, layout: exportLayout(for: sheet), scale: 1, resources: doc.resources)
-                    let data = try XMindFormat.write(document: doc.mindDocument, previewPNG: preview, resources: doc.resources)
-                    try data.write(to: url, options: .atomic)
+              let firstSheet = doc.mindDocument.firstSheet else { return }
+        presentExportPanel(fileExtension: "xmind") { [weak self] doc, _, url in
+            guard let self else { return }
+            let layout = self.exportLayout(for: firstSheet)
+            let mindDocument = doc.mindDocument
+            let resources = doc.resources
+            Task.detached(priority: .userInitiated) {
+                do {
+                    try DiagnosticLogStore.shared.track("Export XMind") {
+                        let preview = BitmapRenderer.pngData(sheet: firstSheet, layout: layout, scale: 1, resources: resources)
+                        let data = try XMindFormat.write(document: mindDocument, previewPNG: preview, resources: resources)
+                        try data.write(to: url, options: .atomic)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.presentFileConversionError(String(localized: "Could not export “\(url.lastPathComponent)”."), error: error)
+                    }
                 }
-            } catch {
-                presentFileConversionError(String(localized: "Could not export “\(url.lastPathComponent)”."), error: error)
             }
         }
     }
 
     @objc func importMarkdown(_ sender: Any?) {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.plainText]
-        panel.allowsMultipleSelection = false
-
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
+        presentImportPanel(contentTypes: [.plainText]) { [weak self] url in
             let importedTopic = try? DiagnosticLogStore.shared.track("Read Markdown Import") {
                 let text = try String(contentsOf: url, encoding: .utf8)
                 guard let topic = MarkdownFormat.importText(text) else { throw FileConversionError.invalidOutline }
@@ -772,13 +775,8 @@ final class MindrrWindowController: NSWindowController {
     }
 
     @objc func importOPML(_ sender: Any?) {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = UTType.types(tag: ForeignMindMapFormat.opml.rawValue, tagClass: .filenameExtension, conformingTo: nil)
-        panel.allowsMultipleSelection = false
-
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
+        let types = UTType.types(tag: ForeignMindMapFormat.opml.rawValue, tagClass: .filenameExtension, conformingTo: nil)
+        presentImportPanel(contentTypes: types) { [weak self] url in
             let importedTopic = try? DiagnosticLogStore.shared.track("Read OPML Import") {
                 let data = try Data(contentsOf: url)
                 guard let topic = try OPMLFormat.read(
@@ -798,12 +796,8 @@ final class MindrrWindowController: NSWindowController {
     }
 
     @objc func importXMind(_ sender: Any?) {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .OK, let url = panel.url else { return }
+        presentImportPanel { [weak self] url in
+            guard let self, let window = self.window else { return }
             do {
                 let result = try DiagnosticLogStore.shared.track("Import XMind") {
                     let result = try XMindFormat.readWithReport(archiveData: Data(contentsOf: url))
@@ -830,13 +824,8 @@ final class MindrrWindowController: NSWindowController {
     }
 
     @objc func importForeignMindMap(_ sender: Any?) {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = MindrrDocumentController.foreignContentTypes
-        panel.allowsMultipleSelection = false
-
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .OK, let url = panel.url else { return }
+        presentImportPanel(contentTypes: MindrrDocumentController.foreignContentTypes) { [weak self] url in
+            guard let self else { return }
             do {
                 let incoming = try DiagnosticLogStore.shared.track("Import Mind Map") {
                     guard let format = ForeignMindMapFormat(rawValue: url.pathExtension.lowercased()) else {
@@ -983,38 +972,6 @@ final class MindrrWindowController: NSWindowController {
 
     @objc func toolbarAddSummary(_ sender: Any?) {
         canvasView?.addSummary()
-    }
-
-    @objc func addPriority1(_ sender: Any?) {
-        canvasView?.toggleMarker(.priority(1))
-    }
-
-    @objc func addPriority2(_ sender: Any?) {
-        canvasView?.toggleMarker(.priority(2))
-    }
-
-    @objc func addPriority3(_ sender: Any?) {
-        canvasView?.toggleMarker(.priority(3))
-    }
-
-    @objc func toggleFlagMarker(_ sender: Any?) {
-        canvasView?.toggleMarker(.flag)
-    }
-
-    @objc func toggleStarMarker(_ sender: Any?) {
-        canvasView?.toggleMarker(.star)
-    }
-
-    @objc func addProgress25(_ sender: Any?) {
-        canvasView?.toggleMarker(.progress(2))
-    }
-
-    @objc func addProgress50(_ sender: Any?) {
-        canvasView?.toggleMarker(.progress(4))
-    }
-
-    @objc func addProgress100(_ sender: Any?) {
-        canvasView?.toggleMarker(.progress(8))
     }
 
     func applyBranchColorMode(multiColor: Bool, singleHex: String? = nil) {

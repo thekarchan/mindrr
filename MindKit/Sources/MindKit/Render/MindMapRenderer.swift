@@ -59,14 +59,17 @@ public struct MindMapRenderer {
         hoveredNoteDisclosureID: UUID? = nil,
         showsExpandedTopicControls: Bool = false,
         markerImage: ((UUID) -> CGImage?)? = nil,
+        resourceImage: ((String) -> CGImage?)? = nil,
         in ctx: CGContext
     ) {
         draw(
             sheet: sheet, layout: layout, topics: sheet.outlinedTopics(), preparedText: [:],
+            hitIndex: nil,
             selectedTopicIDs: selectedTopicIDs, hiddenTextTopicIDs: hiddenTextTopicIDs,
             selectedRelationshipID: selectedRelationshipID, editingRelationshipID: editingRelationshipID,
             hoveredTopicID: hoveredTopicID, hoveredNoteDisclosureID: hoveredNoteDisclosureID,
-            showsExpandedTopicControls: showsExpandedTopicControls, markerImage: markerImage, in: ctx
+            showsExpandedTopicControls: showsExpandedTopicControls,
+            markerImage: markerImage, resourceImage: resourceImage, in: ctx
         )
     }
 
@@ -75,40 +78,89 @@ public struct MindMapRenderer {
         fileprivate let sheet: Sheet
         fileprivate let layout: LayoutResult
         fileprivate let topics: [UUID: OutlinedTopic]
+        fileprivate let hitIndex: TopicHitIndex
         fileprivate var text: [UUID: PreparedTopicText] = [:]
         fileprivate var textRecency: [UUID] = []
         fileprivate var textBounds: CGRect = .null
         fileprivate var textStyle: TextStyle?
 
-        fileprivate init(sheet: Sheet, layout: LayoutResult) {
+        fileprivate init(sheet: Sheet, layout: LayoutResult, hitIndex: TopicHitIndex? = nil) {
             self.sheet = sheet
             self.layout = layout
             self.topics = sheet.outlinedTopics()
+            self.hitIndex = hitIndex ?? TopicHitIndex(layout: layout)
+        }
+
+        /// Reuses cached shaped text for topics whose content, frame, and preview are unchanged.
+        public func updating(
+            sheet newSheet: Sheet,
+            layout newLayout: LayoutResult,
+            hitIndex: TopicHitIndex? = nil,
+            using renderer: MindMapRenderer
+        ) -> DrawingSnapshot {
+            var updated = DrawingSnapshot(sheet: newSheet, layout: newLayout, hitIndex: hitIndex)
+            let style = renderer.textStyle
+            guard textStyle == style, !text.isEmpty else { return updated }
+            let oldSummaries = layout.summaryTopicIDs
+            let newSummaries = newLayout.summaryTopicIDs
+            var reused: [UUID: PreparedTopicText] = [:]
+            reused.reserveCapacity(min(text.count, newLayout.frames.count))
+            var recency: [UUID] = []
+            recency.reserveCapacity(textRecency.count)
+            for id in textRecency {
+                guard let prepared = text[id],
+                      let oldFrame = layout.frames[id], let newFrame = newLayout.frames[id], oldFrame == newFrame,
+                      let oldTopic = topics[id]?.topic, let newTopic = updated.topics[id]?.topic,
+                      oldTopic.styledTitle == newTopic.styledTitle,
+                      oldTopic.note == newTopic.note,
+                      oldTopic.style == newTopic.style,
+                      oldTopic.markers == newTopic.markers,
+                      oldTopic.image == newTopic.image,
+                      oldTopic.textAlignment == newTopic.textAlignment,
+                      layout.depths[id] == newLayout.depths[id],
+                      layout.notePreviews[id] == newLayout.notePreviews[id],
+                      oldSummaries.contains(id) == newSummaries.contains(id) else { continue }
+                reused[id] = prepared
+                recency.append(id)
+            }
+            updated.text = reused
+            updated.textRecency = recency
+            updated.textStyle = style
+            return updated
         }
 
         /// Keeps a bounded set of recently visible text so reversing a pan does not reshape it all.
-        public mutating func prepareText(in clip: CGRect, using renderer: MindMapRenderer) {
+        public mutating func prepareText(
+            in clip: CGRect,
+            using renderer: MindMapRenderer,
+            measurer: TextMeasuring? = nil
+        ) {
             let visible = clip.insetBy(dx: -22, dy: -22)
             guard !visible.isEmpty, visible.width.isFinite, visible.height.isFinite else { return }
             let style = renderer.textStyle
             let reusesText = textStyle == style
             guard !reusesText || visible != textBounds else { return }
             let background = renderer.contrastBackground(for: sheet)
-            let summaries = Set(sheet.summaries.map(\.summaryTopic.id))
+            let summaries = layout.summaryTopicIDs
+            let sharedMeasurer: TextMeasuring = measurer ?? CoreTextMeasurer(fontName: renderer.fontName)
             var next: [UUID: PreparedTopicText] = [:]
             var visibleIDs: [UUID] = []
-            for id in layout.order {
-                guard let frame = layout.frames[id], frame.intersects(visible), let topic = topics[id]?.topic else { continue }
+            let candidates = hitIndex.topicsIntersecting(visible)
+            next.reserveCapacity(min(candidates.count, 1_024))
+            visibleIDs.reserveCapacity(min(candidates.count, 1_024))
+            for id in candidates {
+                guard let frame = layout.frames[id], let topic = topics[id]?.topic else { continue }
                 next[id] = (reusesText ? text[id] : nil) ?? renderer.prepareTopicText(
-                    for: topic, frame: frame, layout: layout, isSummary: summaries.contains(id), canvasBackground: background
+                    for: topic, frame: frame, layout: layout,
+                    isSummary: summaries.contains(id), canvasBackground: background, measurer: sharedMeasurer
                 )
                 visibleIDs.append(id)
-                if next.count == 256 { break }
+                if next.count == 1_024 { break }
             }
             var retainedIDs: [UUID] = []
             if reusesText {
                 for id in textRecency.reversed() where next[id] == nil {
-                    guard next.count < 512 else { break }
+                    guard next.count < 1_536 else { break }
                     guard let prepared = text[id] else { continue }
                     next[id] = prepared
                     retainedIDs.append(id)
@@ -132,8 +184,8 @@ public struct MindMapRenderer {
     }
 
     /// Binds render input to one layout so changing the sheet or its theme discards the previous text.
-    public func drawingSnapshot(sheet: Sheet, layout: LayoutResult) -> DrawingSnapshot {
-        DrawingSnapshot(sheet: sheet, layout: layout)
+    public func drawingSnapshot(sheet: Sheet, layout: LayoutResult, hitIndex: TopicHitIndex? = nil) -> DrawingSnapshot {
+        DrawingSnapshot(sheet: sheet, layout: layout, hitIndex: hitIndex)
     }
 
     /// Draws the prepared viewport while keeping selection, hover and the editor overlay independent.
@@ -142,17 +194,20 @@ public struct MindMapRenderer {
         selectedRelationshipID: UUID? = nil, editingRelationshipID: UUID? = nil, relationshipPreview: Relationship? = nil,
         hoveredTopicID: UUID? = nil,
         hoveredNoteDisclosureID: UUID? = nil, showsExpandedTopicControls: Bool = false,
-        markerImage: ((UUID) -> CGImage?)? = nil, in ctx: CGContext
+        markerImage: ((UUID) -> CGImage?)? = nil,
+        resourceImage: ((String) -> CGImage?)? = nil,
+        in ctx: CGContext
     ) {
         draw(
             sheet: snapshot.sheet, layout: snapshot.layout, topics: snapshot.topics,
             preparedText: snapshot.textStyle == textStyle ? snapshot.text : [:],
+            hitIndex: snapshot.hitIndex,
             relationshipPreview: relationshipPreview,
             selectedTopicIDs: selectedTopicIDs, hiddenTextTopicIDs: hiddenTextTopicIDs,
             selectedRelationshipID: selectedRelationshipID, editingRelationshipID: editingRelationshipID,
             hoveredTopicID: hoveredTopicID, hoveredNoteDisclosureID: hoveredNoteDisclosureID,
             showsExpandedTopicControls: showsExpandedTopicControls,
-            markerImage: markerImage, in: ctx
+            markerImage: markerImage, resourceImage: resourceImage, in: ctx
         )
     }
 
@@ -164,28 +219,35 @@ public struct MindMapRenderer {
 
     private func draw(
         sheet: Sheet, layout: LayoutResult, topics: [UUID: OutlinedTopic], preparedText: [UUID: PreparedTopicText],
+        hitIndex: TopicHitIndex?,
         relationshipPreview: Relationship? = nil,
         selectedTopicIDs: Set<UUID>, hiddenTextTopicIDs: Set<UUID>, selectedRelationshipID: UUID?,
         editingRelationshipID: UUID? = nil, hoveredTopicID: UUID?, hoveredNoteDisclosureID: UUID?,
         showsExpandedTopicControls: Bool,
-        markerImage: ((UUID) -> CGImage?)?, in ctx: CGContext
+        markerImage: ((UUID) -> CGImage?)?,
+        resourceImage: ((String) -> CGImage?)?,
+        in ctx: CGContext
     ) {
         drawBackground(in: ctx)
-        drawBranches(topics: topics, layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
-        drawSummaries(sheet: sheet, topics: topics, layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
-        let summaryTopicIDs = Set(sheet.summaries.map(\.summaryTopic.id))
+        ctx.saveGState()
+        clipOutsideNodes(topics: topics, layout: layout, hitIndex: hitIndex, in: ctx)
+        drawBranches(layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
+        drawSummaries(sheet: sheet, layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
+        ctx.restoreGState()
         drawNodes(
             topics: topics,
             preparedText: preparedText,
             layout: layout,
+            hitIndex: hitIndex,
             selectedTopicIDs: selectedTopicIDs,
             hiddenTextTopicIDs: hiddenTextTopicIDs,
-            summaryTopicIDs: summaryTopicIDs,
+            summaryTopicIDs: layout.summaryTopicIDs,
             hoveredTopicID: hoveredTopicID,
             hoveredNoteDisclosureID: hoveredNoteDisclosureID,
             showsExpandedTopicControls: showsExpandedTopicControls,
             markerIcons: sheet.markerIcons ?? [:],
             markerImage: markerImage,
+            resourceImage: resourceImage,
             canvasBackground: contrastBackground(for: sheet),
             in: ctx
         )
@@ -197,14 +259,12 @@ public struct MindMapRenderer {
 
     private func drawSummaries(
         sheet: Sheet,
-        topics: [UUID: OutlinedTopic],
         layout: LayoutResult,
         selectedTopicIDs: Set<UUID>,
         in ctx: CGContext
     ) {
         guard !sheet.summaries.isEmpty else { return }
-        ctx.saveGState()
-        clipOutsideNodes(topics: topics, layout: layout, in: ctx)
+        let visibleBounds = ctx.boundingBoxOfClipPath.insetBy(dx: -16, dy: -16)
 
         let bracketColor = HexColor.cgColor(sheet.theme.selectionColorHex) ?? CGColor(red: 0.20, green: 0.45, blue: 0.90, alpha: 1)
         ctx.setStrokeColor(bracketColor)
@@ -214,7 +274,8 @@ public struct MindMapRenderer {
 
         for summary in sheet.summaries {
             guard let bracketRect = layout.summaryBrackets[summary.id],
-                  let summaryFrame = layout.frames[summary.summaryTopic.id] else { continue }
+                  let summaryFrame = layout.frames[summary.summaryTopic.id],
+                  bracketRect.union(summaryFrame).intersects(visibleBounds) else { continue }
 
             let endOutset = selectedTopicIDs.contains(summary.summaryTopic.id) ? BranchGeometry.selectionOutset : 0
             let path = Self.summaryBracketPath(
@@ -225,7 +286,6 @@ public struct MindMapRenderer {
             ctx.addPath(path)
             ctx.strokePath()
         }
-        ctx.restoreGState()
     }
 
     /// Constructs the curved curly bracket path uniting a group of topics with rounded corners and an elegant center cusp.
@@ -302,10 +362,12 @@ public struct MindMapRenderer {
         let anchorSurface = SRGB(foreground).over(SRGB(canvas), alpha: 0.14)
         let anchorFill = CGColor(srgbRed: anchorSurface.red, green: anchorSurface.green, blue: anchorSurface.blue, alpha: 1)
 
+        let visibleBounds = ctx.boundingBoxOfClipPath.insetBy(dx: -40, dy: -40)
         for relationship in sheet.relationships {
             let rel = preview?.id == relationship.id ? preview ?? relationship : relationship
             guard let geometry = Self.relationshipGeometry(for: rel, in: layout) else { continue }
             let path = geometry.path
+            guard path.boundingBoxOfPath.insetBy(dx: -32, dy: -32).intersects(visibleBounds) else { continue }
             let p1 = geometry.start
             let p2 = geometry.end
 
@@ -600,21 +662,10 @@ public struct MindMapRenderer {
         } else if isSameColumn && abs(dy) > 20 {
             resolvedToSide = isLeft ? .left : .right
         } else {
-            let toCandidates: [RelationshipSide]
-            if let toID, let layout {
-                toCandidates = candidateRelationshipSides(for: toID, in: layout)
-            } else if toFrame.midX > 0 {
-                toCandidates = [.top, .right, .bottom]
-            } else if toFrame.midX < 0 {
-                toCandidates = [.top, .left, .bottom]
-            } else {
-                toCandidates = [.top, .bottom, .left, .right]
-            }
-            resolvedToSide = toCandidates.min(by: { s1, s2 in
-                let p1 = edgeMidpoint(of: toFrame, side: s1)
-                let p2 = edgeMidpoint(of: toFrame, side: s2)
-                return hypot(p1.x - fromFrame.midX, p1.y - fromFrame.midY) < hypot(p2.x - fromFrame.midX, p2.y - fromFrame.midY)
-            }) ?? (isLeft ? .left : .right)
+            resolvedToSide = nearestRelationshipSide(
+                for: toID, frame: toFrame, toward: CGPoint(x: fromFrame.midX, y: fromFrame.midY),
+                in: layout, fallback: isLeft ? .left : .right
+            )
         }
 
         let end = RelationshipGeometry.edgePoint(in: toFrame, side: resolvedToSide, fraction: toEdgeFraction)
@@ -625,21 +676,10 @@ public struct MindMapRenderer {
         } else if isSameColumn && abs(dy) > 20 {
             resolvedFromSide = isLeft ? .left : .right
         } else {
-            let fromCandidates: [RelationshipSide]
-            if let fromID, let layout {
-                fromCandidates = candidateRelationshipSides(for: fromID, in: layout)
-            } else if fromFrame.midX > 0 {
-                fromCandidates = [.right, .top, .bottom]
-            } else if fromFrame.midX < 0 {
-                fromCandidates = [.left, .top, .bottom]
-            } else {
-                fromCandidates = [.top, .bottom, .left, .right]
-            }
-            resolvedFromSide = fromCandidates.min(by: { s1, s2 in
-                let p1 = edgeMidpoint(of: fromFrame, side: s1)
-                let p2 = edgeMidpoint(of: fromFrame, side: s2)
-                return hypot(p1.x - end.x, p1.y - end.y) < hypot(p2.x - end.x, p2.y - end.y)
-            }) ?? (isLeft ? .left : .right)
+            resolvedFromSide = nearestRelationshipSide(
+                for: fromID, frame: fromFrame, toward: end,
+                in: layout, fallback: isLeft ? .left : .right
+            )
         }
 
         let start = RelationshipGeometry.edgePoint(in: fromFrame, side: resolvedFromSide, fraction: fromEdgeFraction)
@@ -692,6 +732,31 @@ public struct MindMapRenderer {
         }.min() ?? .greatestFiniteMagnitude
     }
 
+    /// Picks the nearest candidate relationship edge on `frame` toward `target`.
+    public static func nearestRelationshipSide(
+        for topicID: UUID?,
+        frame: CGRect,
+        toward target: CGPoint,
+        in layout: LayoutResult?,
+        fallback: RelationshipSide = .right
+    ) -> RelationshipSide {
+        let candidates: [RelationshipSide]
+        if let topicID, let layout {
+            candidates = candidateRelationshipSides(for: topicID, in: layout)
+        } else if frame.midX > 0 {
+            candidates = [.top, .right, .bottom]
+        } else if frame.midX < 0 {
+            candidates = [.top, .left, .bottom]
+        } else {
+            candidates = [.top, .bottom, .left, .right]
+        }
+        return candidates.min(by: { s1, s2 in
+            let p1 = edgeMidpoint(of: frame, side: s1)
+            let p2 = edgeMidpoint(of: frame, side: s2)
+            return hypot(p1.x - target.x, p1.y - target.y) < hypot(p2.x - target.x, p2.y - target.y)
+        }) ?? fallback
+    }
+
     private func drawBackground(in ctx: CGContext) {
         let clip = ctx.boundingBoxOfClipPath
         guard clip.width.isFinite, clip.height.isFinite, !clip.isEmpty else { return }
@@ -699,15 +764,43 @@ public struct MindMapRenderer {
         ctx.fill(clip)
     }
 
-    private func clipOutsideNodes(topics: [UUID: OutlinedTopic], layout: LayoutResult, in ctx: CGContext) {
+    private func cornerRadius(for shape: NodeShape, in rect: CGRect, outset: CGFloat = 0) -> CGFloat {
+        switch shape {
+        case .capsule:
+            return rect.height / 2
+        case .rectangle:
+            return 0
+        case .underline:
+            return outset == 0 ? CGFloat(theme.cornerRadius) : 0
+        case .roundedRect:
+            return CGFloat(theme.cornerRadius) + outset
+        }
+    }
+
+    private func clipOutsideNodes(
+        topics: [UUID: OutlinedTopic],
+        layout: LayoutResult,
+        hitIndex: TopicHitIndex?,
+        in ctx: CGContext
+    ) {
         let clipBounds = ctx.boundingBoxOfClipPath
         guard clipBounds.width.isFinite, clipBounds.height.isFinite, !clipBounds.isEmpty else { return }
         let mask = CGMutablePath()
         mask.addRect(clipBounds.insetBy(dx: -64, dy: -64))
         let visibleBounds = clipBounds.insetBy(dx: -2, dy: -2)
-        for (id, frame) in layout.frames where frame.intersects(visibleBounds) {
-            guard let shape = topics[id]?.outline.shape, let path = nodeOutlinePath(for: shape, frame: frame) else { continue }
-            mask.addPath(path)
+        if let hitIndex {
+            for id in hitIndex.topicsIntersecting(visibleBounds) {
+                guard let frame = layout.frames[id],
+                      let shape = topics[id]?.outline.shape,
+                      let path = nodeOutlinePath(for: shape, frame: frame) else { continue }
+                mask.addPath(path)
+            }
+        } else {
+            for (id, frame) in layout.frames where frame.intersects(visibleBounds) {
+                guard let shape = topics[id]?.outline.shape,
+                      let path = nodeOutlinePath(for: shape, frame: frame) else { continue }
+                mask.addPath(path)
+            }
         }
         ctx.addPath(mask)
         ctx.clip(using: .evenOdd)
@@ -715,15 +808,7 @@ public struct MindMapRenderer {
 
     private func nodeOutlinePath(for shape: NodeShape, frame: CGRect) -> CGPath? {
         guard shape != .underline else { return nil }
-        let radius: CGFloat
-        switch shape {
-        case .capsule:
-            radius = frame.height / 2
-        case .rectangle:
-            radius = 0
-        case .roundedRect, .underline:
-            radius = CGFloat(theme.cornerRadius)
-        }
+        let radius = cornerRadius(for: shape, in: frame)
         return CGPath(
             roundedRect: frame,
             cornerWidth: radius,
@@ -732,10 +817,7 @@ public struct MindMapRenderer {
         )
     }
 
-    private func drawBranches(topics: [UUID: OutlinedTopic], layout: LayoutResult, selectedTopicIDs: Set<UUID>, in ctx: CGContext) {
-        ctx.saveGState()
-        defer { ctx.restoreGState() }
-        clipOutsideNodes(topics: topics, layout: layout, in: ctx)
+    private func drawBranches(layout: LayoutResult, selectedTopicIDs: Set<UUID>, in ctx: CGContext) {
         ctx.setLineCap(.butt)
         ctx.setLineJoin(.round)
 
@@ -749,7 +831,16 @@ public struct MindMapRenderer {
             ctx.strokePath()
         }
 
+        let curvePadding = strokeMargin + 32
         for id in layout.order {
+            guard let parentID = layout.parents[id],
+                  let parentFrame = layout.frames[parentID],
+                  let childFrame = layout.frames[id] else { continue }
+            var edgeBounds = parentFrame.union(childFrame)
+            if let joint = layout.fishboneJoints[id] {
+                edgeBounds = edgeBounds.union(CGRect(origin: joint, size: .zero))
+            }
+            guard edgeBounds.insetBy(dx: -curvePadding, dy: -curvePadding).intersects(visibleBounds) else { continue }
             guard let connector = BranchGeometry.connector(to: id, in: layout, style: theme.branchStyle,
                                                            selectedTopicIDs: selectedTopicIDs),
                   connector.path.boundingBoxOfPath.insetBy(dx: -1, dy: -1).intersects(visibleBounds) else { continue }
@@ -768,6 +859,7 @@ public struct MindMapRenderer {
         topics: [UUID: OutlinedTopic],
         preparedText: [UUID: PreparedTopicText],
         layout: LayoutResult,
+        hitIndex: TopicHitIndex?,
         selectedTopicIDs: Set<UUID>,
         hiddenTextTopicIDs: Set<UUID>,
         summaryTopicIDs: Set<UUID> = [],
@@ -776,6 +868,7 @@ public struct MindMapRenderer {
         showsExpandedTopicControls: Bool,
         markerIcons: [UUID: ImportedMarkerIcon],
         markerImage: ((UUID) -> CGImage?)?,
+        resourceImage: ((String) -> CGImage?)?,
         canvasBackground: CGColor,
         in ctx: CGContext
     ) {
@@ -789,6 +882,14 @@ public struct MindMapRenderer {
             markerImages[id] = image
             return image
         }
+        var resourceImages: [String: CGImage] = [:]
+        func resolveResourceImage(_ name: String) -> CGImage? {
+            if let resourceImage { return resourceImage(name) }
+            if let image = resourceImages[name] { return image }
+            let image = cgImage(for: name)
+            resourceImages[name] = image
+            return image
+        }
         var activeDisclosures: [(
             disclosure: LayoutResult.TopicDisclosure,
             frame: CGRect,
@@ -798,7 +899,13 @@ public struct MindMapRenderer {
             isSelected: Bool,
             isHovered: Bool
         )] = []
-        for id in layout.order {
+        let candidateIDs: [UUID]
+        if let hitIndex {
+            candidateIDs = hitIndex.topicsIntersecting(clip.insetBy(dx: -36, dy: -36))
+        } else {
+            candidateIDs = layout.order
+        }
+        for id in candidateIDs {
             guard let frame = layout.frames[id], let topic = topics[id] else { continue }
             let isSelected = selectedTopicIDs.contains(id)
             let isHovered = hoveredTopicID == id
@@ -824,6 +931,7 @@ public struct MindMapRenderer {
                 showsNoteDisclosure: hoveredNoteDisclosureID == id,
                 noteBadge: noteBadge,
                 markerImage: resolveMarkerImage,
+                resourceImage: resolveResourceImage,
                 canvasBackground: canvasBackground,
                 in: ctx
             )
@@ -841,7 +949,7 @@ public struct MindMapRenderer {
         }
 
         // Draw selection rings on top of nodes
-        for id in layout.order where selectedTopicIDs.contains(id) {
+        for id in selectedTopicIDs {
             guard let frame = layout.frames[id], frame.intersects(visibleBounds), let topic = topics[id] else { continue }
             drawSelectionRing(for: topic.outline.shape, frame: frame, in: ctx)
         }
@@ -875,6 +983,7 @@ public struct MindMapRenderer {
         showsNoteDisclosure: Bool,
         noteBadge: CGRect?,
         markerImage: (UUID) -> CGImage?,
+        resourceImage: (String) -> CGImage?,
         canvasBackground: CGColor,
         in ctx: CGContext
     ) {
@@ -904,16 +1013,7 @@ public struct MindMapRenderer {
                 ctx.strokePath()
             }
         } else {
-            let radius: CGFloat
-            switch shape {
-            case .capsule:
-                radius = frame.height / 2
-            case .rectangle:
-                radius = 0
-            case .roundedRect, .underline:
-                radius = CGFloat(theme.cornerRadius)
-            }
-
+            let radius = cornerRadius(for: shape, in: frame)
             let path = CGPath(
                 roundedRect: frame,
                 cornerWidth: radius,
@@ -936,7 +1036,7 @@ public struct MindMapRenderer {
 
         // Draw attached image if present
         if let imageRect = layout.imageRect(for: topic, nodePaddingX: config.nodePaddingX, nodePaddingY: config.nodePaddingY) {
-            drawImage(topic: topic, in: imageRect, in: ctx)
+            drawImage(topic: topic, in: imageRect, resolveImage: resourceImage, in: ctx)
         }
 
         let text = prepared.drawing
@@ -1027,12 +1127,17 @@ public struct MindMapRenderer {
     }
 
     private func prepareTopicText(
-        for topic: Topic, frame: CGRect, layout: LayoutResult, isSummary: Bool, canvasBackground: CGColor
+        for topic: Topic,
+        frame: CGRect,
+        layout: LayoutResult,
+        isSummary: Bool,
+        canvasBackground: CGColor,
+        measurer: TextMeasuring? = nil
     ) -> PreparedTopicText {
         let colors = TopicColors(topic: topic, theme: theme, isSummary: isSummary, canvasBackground: canvasBackground)
         let fontSize = layout.fontSize(for: topic, fallback: theme)
         let drawing = prepareText(for: topic, frame: frame, fontSize: fontSize,
-                                  colors: colors, preview: layout.notePreviews[topic.id])
+                                  colors: colors, preview: layout.notePreviews[topic.id], measurer: measurer)
         return PreparedTopicText(colors: colors, drawing: drawing)
     }
 
@@ -1068,10 +1173,15 @@ public struct MindMapRenderer {
     }
 
     private func prepareText(
-        for topic: Topic, frame: CGRect, fontSize: CGFloat, colors: TopicColors, preview: LayoutResult.NotePreview?
+        for topic: Topic,
+        frame: CGRect,
+        fontSize: CGFloat,
+        colors: TopicColors,
+        preview: LayoutResult.NotePreview?,
+        measurer: TextMeasuring? = nil
     ) -> TopicTextDrawing {
         let content = TopicContentLayout(topic: topic, fontSize: fontSize)
-        let rects = content.textRects(for: topic, in: frame, config: config, measurer: CoreTextMeasurer(fontName: fontName))
+        let rects = content.textRects(for: topic, in: frame, config: config, measurer: measurer ?? CoreTextMeasurer(fontName: fontName))
         let titleText = AttributedText.make(
             topic.styledTitle, fontSize: fontSize, defaultColor: colors.text,
             fontName: fontName, alignment: topic.textAlignment, readableRunColor: colors.readableRunColor
@@ -1207,14 +1317,14 @@ public struct MindMapRenderer {
         ctx.restoreGState()
     }
 
-    private func drawImage(topic: Topic, in rect: CGRect, in ctx: CGContext) {
+    private func drawImage(topic: Topic, in rect: CGRect, resolveImage: (String) -> CGImage?, in ctx: CGContext) {
         guard let imageInfo = topic.image else { return }
         ctx.saveGState()
         let clipPath = CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil)
         ctx.addPath(clipPath)
         ctx.clip()
 
-        if let cgImg = cgImage(for: imageInfo.resourceName) {
+        if let cgImg = resolveImage(imageInfo.resourceName) {
             ctx.translateBy(x: rect.minX, y: rect.maxY)
             ctx.scaleBy(x: 1, y: -1)
             ctx.draw(cgImg, in: CGRect(origin: .zero, size: rect.size))
@@ -1233,6 +1343,33 @@ public struct MindMapRenderer {
         guard let data = resources[resourceName] else { return nil }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    private struct DisclosureCountKey: Hashable {
+        let count: Int
+        let isDarkText: Bool
+    }
+
+    private static let disclosureCountLock = NSLock()
+    private static var disclosureCountCache: [DisclosureCountKey: (line: CTLine, ink: CGRect)] = [:]
+
+    private static func cachedDisclosureCount(count: Int, isDarkText: Bool) -> (line: CTLine, ink: CGRect) {
+        let key = DisclosureCountKey(count: count, isDarkText: isDarkText)
+        disclosureCountLock.lock()
+        if let cached = disclosureCountCache[key] {
+            disclosureCountLock.unlock()
+            return cached
+        }
+        disclosureCountLock.unlock()
+        let textColor = CGColor(gray: isDarkText ? 0 : 1, alpha: 1)
+        let text = AttributedText.make(RichText(String(count)), fontSize: 10, defaultColor: textColor)
+        let line = CTLineCreateWithAttributedString(text)
+        let entry = (line: line, ink: CoreTextBlock.inkBounds(of: line))
+        disclosureCountLock.lock()
+        if disclosureCountCache.count >= 256 { disclosureCountCache.removeAll(keepingCapacity: true) }
+        disclosureCountCache[key] = entry
+        disclosureCountLock.unlock()
+        return entry
     }
 
     private func drawTopicDisclosure(
@@ -1365,15 +1502,12 @@ public struct MindMapRenderer {
                 CGPoint(x: controlRect.midX, y: controlRect.midY + 3.5)
             ])
         } else if collapsed {
-            let textColor = CGColor(gray: resolvedColor.luminance > 0.179 ? 0 : 1, alpha: 1)
-            let text = AttributedText.make(RichText(String(disclosure.hiddenChildCount)), fontSize: 10, defaultColor: textColor)
-            let line = CTLineCreateWithAttributedString(text)
-            let ink = CoreTextBlock.inkBounds(of: line)
-            ctx.translateBy(x: controlRect.midX - ink.midX, y: controlRect.midY + ink.midY)
+            let cached = Self.cachedDisclosureCount(count: disclosure.hiddenChildCount, isDarkText: resolvedColor.luminance > 0.179)
+            ctx.translateBy(x: controlRect.midX - cached.ink.midX, y: controlRect.midY + cached.ink.midY)
             ctx.scaleBy(x: 1, y: -1)
             ctx.textMatrix = .identity
             ctx.textPosition = .zero
-            CTLineDraw(line, ctx)
+            CTLineDraw(cached.line, ctx)
         } else {
             let symbolColor = resolvedColor.cgColor
             ctx.setStrokeColor(symbolColor)
@@ -1390,15 +1524,7 @@ public struct MindMapRenderer {
     private func drawSelectionRing(for shape: NodeShape, frame: CGRect, in ctx: CGContext) {
         let outset = BranchGeometry.selectionOutset
         let ringRect = frame.insetBy(dx: -outset, dy: -outset)
-        let radius: CGFloat
-        switch shape {
-        case .capsule:
-            radius = ringRect.height / 2
-        case .rectangle, .underline:
-            radius = 0
-        case .roundedRect:
-            radius = CGFloat(theme.cornerRadius) + outset
-        }
+        let radius = cornerRadius(for: shape, in: ringRect, outset: outset)
 
         let path = CGPath(
             roundedRect: ringRect,

@@ -72,18 +72,11 @@ enum AppDefaultStyle {
 
     static func createDefaultSheet() -> Sheet {
         var theme: Theme = {
-            switch defaultThemeName {
-            case "Dark": return .dark
-            case "Nord": return .nord
-            case "Solarized Light": return .solarizedLight
-            case "Monokai": return .monokai
-            case "Forest": return .forest
-            case "Oceanic": return .oceanic
-            case "Lavender": return .lavender
-            default:
-                let isDark = (NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-                return isDark ? .dark : .light
+            if defaultThemeName != "Default", let preset = Theme.named(defaultThemeName) {
+                return preset
             }
+            let isDark = (NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+            return isDark ? .dark : .light
         }()
 
         theme.branchStyle = defaultBranchStyle

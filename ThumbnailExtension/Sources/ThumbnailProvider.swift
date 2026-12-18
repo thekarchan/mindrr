@@ -46,8 +46,8 @@ final class ThumbnailProvider: QLThumbnailProvider {
             throw ThumbnailError.unreadable
         }
 
-        let entries = try ZipArchive.readEntries(from: archive)
-        if let embedded = entries["Thumbnails/thumbnail.png"],
+        let thumbnailEntries = try ZipArchive.readEntries(from: archive, matching: { $0 == "Thumbnails/thumbnail.png" })
+        if let embedded = thumbnailEntries["Thumbnails/thumbnail.png"],
            let imageReply = renderEmbeddedImageReply(pngData: embedded, backgroundHex: "#FFFFFF", request: request, showsAppBadge: false) {
             return imageReply
         }
@@ -169,19 +169,20 @@ final class ThumbnailProvider: QLThumbnailProvider {
             return nil
         }
         let count = CGImageSourceGetCount(source)
-        var bestImage: CGImage?
+        var bestIndex: Int?
         var bestWidth = 0
         for index in 0..<count {
-            guard let img = CGImageSourceCreateImageAtIndex(source, index, nil) else { continue }
-            if img.width <= 256 && img.width > bestWidth {
-                bestWidth = img.width
-                bestImage = img
-            } else if bestImage == nil {
-                bestWidth = img.width
-                bestImage = img
+            guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                  let width = props[kCGImagePropertyPixelWidth] as? Int else { continue }
+            if width <= 256 && width > bestWidth {
+                bestWidth = width
+                bestIndex = index
+            } else if bestIndex == nil {
+                bestWidth = width
+                bestIndex = index
             }
         }
-        return bestImage
+        return bestIndex.flatMap { CGImageSourceCreateImageAtIndex(source, $0, nil) }
     }()
 
     /// Overlays the Mindrr app icon squircle in the bottom-right corner of `.mindx` thumbnails.

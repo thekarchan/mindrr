@@ -18,8 +18,11 @@ final class SpotlightIndexer {
         let url: URL
         let target: Target
 
+        private static let targetEncoder = JSONEncoder()
+        private static let targetDecoder = JSONDecoder()
+
         var identifier: String? {
-            guard let data = try? JSONEncoder().encode(target),
+            guard let data = try? Self.targetEncoder.encode(target),
                   var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
             components.fragment = data.base64EncodedString()
             return components.string
@@ -33,7 +36,7 @@ final class SpotlightIndexer {
         init?(identifier: String) {
             if var components = URLComponents(string: identifier), components.scheme == "file",
                let fragment = components.fragment, let data = Data(base64Encoded: fragment),
-               let target = try? JSONDecoder().decode(Target.self, from: data) {
+               let target = try? Self.targetDecoder.decode(Target.self, from: data) {
                 components.fragment = nil
                 guard let url = components.url, url.isFileURL else { return nil }
                 self.init(url: url, target: target)

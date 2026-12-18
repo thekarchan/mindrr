@@ -30,12 +30,12 @@ public enum PDFExporter {
         ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -bounds.minX, y: -bounds.minY)
 
-        var exportSheet = sheet
+        var finalTheme = sheet.theme
         if transparentBackground {
-            exportSheet.theme.backgroundHex = "#00000000"
+            finalTheme.backgroundHex = "#00000000"
         }
 
-        let renderer = MindMapRenderer(theme: exportSheet.theme, resources: resources)
+        let renderer = MindMapRenderer(theme: finalTheme, resources: resources)
         renderer.draw(sheet: sheet, layout: layout, in: ctx)
 
         ctx.endPDFPage()

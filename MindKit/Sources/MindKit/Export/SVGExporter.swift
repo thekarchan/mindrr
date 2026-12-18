@@ -290,31 +290,40 @@ public enum SVGExporter {
         case "org.webmproject.webp":
             return "data:image/webp;base64,\(data.base64EncodedString())"
         default:
-            guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-            let encoded = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil) else {
-                return nil
-            }
-            CGImageDestinationAddImage(destination, cgImage, nil)
-            guard CGImageDestinationFinalize(destination) else { return nil }
-            return "data:image/png;base64,\((encoded as Data).base64EncodedString())"
+            guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let encoded = ImportedMarkerIcon.encodePNG(cgImage) else { return nil }
+            return "data:image/png;base64,\(encoded.base64EncodedString())"
         }
     }
 
     private static func format(_ value: CGFloat) -> String {
-        String(format: "%.1f", value)
+        format(Double(value))
     }
 
     private static func format(_ value: Double) -> String {
-        String(format: "%.1f", value)
+        guard value.isFinite else { return "0.0" }
+        let scaled = (value * 10.0).rounded()
+        if scaled == 0 { return value.sign == .minus ? "-0.0" : "0.0" }
+        let negative = scaled < 0
+        let absScaled = Int64(abs(scaled))
+        let whole = absScaled / 10
+        let frac = absScaled % 10
+        return negative ? "-\(whole).\(frac)" : "\(whole).\(frac)"
     }
 
     private static func escapeXML(_ string: String) -> String {
-        string
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&apos;")
+        var result = ""
+        result.reserveCapacity(string.utf8.count)
+        for ch in string {
+            switch ch {
+            case "&": result += "&amp;"
+            case "<": result += "&lt;"
+            case ">": result += "&gt;"
+            case "\"": result += "&quot;"
+            case "'": result += "&apos;"
+            default: result.append(ch)
+            }
+        }
+        return result
     }
 }

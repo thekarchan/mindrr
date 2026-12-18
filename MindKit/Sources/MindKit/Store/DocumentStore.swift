@@ -74,10 +74,13 @@ public enum DocumentStore {
             entries.append(ZipArchive.Entry(path: "preview.png", data: previewPNG, compressionMethod: .store))
         }
 
-        // 4. resources/*
+        // 4. resources/* (store already-compressed image formats directly to avoid wasted DEFLATE CPU)
+        let precompressedExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "heic", "gif"]
         for (name, data) in resources {
             let path = name.hasPrefix("resources/") ? name : "resources/\(name)"
-            entries.append(ZipArchive.Entry(path: path, data: data, compressionMethod: .deflate))
+            let ext = (name as NSString).pathExtension.lowercased()
+            let method: ZipArchive.CompressionMethod = precompressedExtensions.contains(ext) ? .store : .deflate
+            entries.append(ZipArchive.Entry(path: path, data: data, compressionMethod: method))
         }
 
         do {

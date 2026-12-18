@@ -33,8 +33,14 @@ public enum BranchGeometry {
         to id: UUID, in layout: LayoutResult, style: BranchStyle, selectedTopicIDs: Set<UUID> = []
     ) -> Connector? {
         // Summary root topics are connected solely by their summary bracket, not by branch lines.
-        guard !layout.summaryTopicIDs.contains(id),
-              !layout.summaryBrackets.keys.contains(where: { layout.parents[$0] == id }) else { return nil }
+        guard !layout.summaryTopicIDs.contains(id) else { return nil }
+        if !layout.summaryBrackets.isEmpty {
+            if layout.summaryBracketParentIDs.contains(id) { return nil }
+            if layout.summaryBracketParentIDs.isEmpty,
+               layout.summaryBrackets.keys.contains(where: { layout.parents[$0] == id }) {
+                return nil
+            }
+        }
         guard let parentID = layout.parents[id],
               let parent = layout.frames[parentID],
               let child = layout.frames[id] else { return nil }

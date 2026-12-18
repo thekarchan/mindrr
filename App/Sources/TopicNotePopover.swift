@@ -127,9 +127,11 @@ private final class NotePrimaryButton: NSButton {
 final class TopicNotePopover: NSObject, NSPopoverDelegate {
     private static let horizontalInset: CGFloat = 14
     private static let verticalInset: CGFloat = 12
+    private static let contentWidth: CGFloat = 310
+    private static let contentHeight: CGFloat = 220
 
     private let popover = NSPopover()
-    private let container = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: 220))
+    private let container = NSView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight))
     private let headerIcon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let editorCard = NSBox()
@@ -154,6 +156,7 @@ final class TopicNotePopover: NSObject, NSPopoverDelegate {
     private func setupPopover() {
         popover.behavior = .transient
         popover.animates = true
+        popover.hasFullSizeContent = true
         popover.delegate = self
 
         let contentVC = NSViewController()
@@ -249,16 +252,20 @@ final class TopicNotePopover: NSObject, NSPopoverDelegate {
         bottomBar.addArrangedSubview(doneButton)
         container.addSubview(bottomBar)
 
+        let safeArea = container.safeAreaLayoutGuide
         let hInset = Self.horizontalInset
         let vInset = Self.verticalInset
         NSLayoutConstraint.activate([
-            headerStack.topAnchor.constraint(equalTo: container.topAnchor, constant: vInset),
-            headerStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: hInset),
-            headerStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -hInset),
+            safeArea.widthAnchor.constraint(equalToConstant: Self.contentWidth),
+            safeArea.heightAnchor.constraint(equalToConstant: Self.contentHeight),
+
+            headerStack.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: vInset),
+            headerStack.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: hInset),
+            headerStack.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -hInset),
 
             editorCard.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 8),
-            editorCard.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: hInset),
-            editorCard.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -hInset),
+            editorCard.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: hInset),
+            editorCard.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -hInset),
             editorCard.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -10),
 
             scroll.topAnchor.constraint(equalTo: editorCard.topAnchor, constant: 1),
@@ -266,9 +273,9 @@ final class TopicNotePopover: NSObject, NSPopoverDelegate {
             scroll.trailingAnchor.constraint(equalTo: editorCard.trailingAnchor, constant: -1),
             scroll.bottomAnchor.constraint(equalTo: editorCard.bottomAnchor, constant: -1),
 
-            bottomBar.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: hInset),
-            bottomBar.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -hInset),
-            bottomBar.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -vInset),
+            bottomBar.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: hInset),
+            bottomBar.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -hInset),
+            bottomBar.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -vInset),
             bottomBar.heightAnchor.constraint(equalToConstant: CanvasSegmentedControl.minimumHeight)
         ])
 

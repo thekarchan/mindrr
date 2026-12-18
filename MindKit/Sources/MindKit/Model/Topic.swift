@@ -207,7 +207,7 @@ public extension Topic {
         updatingTopicIfPresent(withID: targetID, transform) ?? self
     }
 
-    private func updatingTopicIfPresent(withID targetID: UUID, _ transform: (inout Topic) -> Void) -> Topic? {
+    internal func updatingTopicIfPresent(withID targetID: UUID, _ transform: (inout Topic) -> Void) -> Topic? {
         if self.id == targetID {
             var copy = self
             transform(&copy)

@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import MindKit
 
 /// The drawing and interaction surface for the mind map.
@@ -12,15 +13,40 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         }
     }
     private var decodedMarkers: [UUID: CGImage] = [:]
+    private var decodedResourceImages: [String: CGImage] = [:]
     private(set) var layoutResult: LayoutResult = .empty {
-        didSet { cachedTopicHits = nil }
+        didSet {
+            cachedTopicHits = nil
+            cachedChildrenByParent = nil
+            cachedOrderIndex = nil
+        }
     }
     private var cachedTopicHits: TopicHitIndex?
+    private var cachedChildrenByParent: [UUID: [UUID]]?
+    private var cachedOrderIndex: [UUID: Int]?
     private var topicHits: TopicHitIndex {
         if let cachedTopicHits { return cachedTopicHits }
         let index = TopicHitIndex(layout: layoutResult)
         cachedTopicHits = index
         return index
+    }
+    private var childrenByParent: [UUID: [UUID]] {
+        if let cachedChildrenByParent { return cachedChildrenByParent }
+        var map: [UUID: [UUID]] = [:]
+        map.reserveCapacity(layoutResult.parents.count)
+        for (child, parent) in layoutResult.parents {
+            map[parent, default: []].append(child)
+        }
+        cachedChildrenByParent = map
+        return map
+    }
+    private var orderIndex: [UUID: Int] {
+        if let cachedOrderIndex { return cachedOrderIndex }
+        var map: [UUID: Int] = [:]
+        map.reserveCapacity(layoutResult.order.count)
+        for (idx, id) in layoutResult.order.enumerated() { map[id] = idx }
+        cachedOrderIndex = map
+        return map
     }
     private var renderer: MindMapRenderer
     private var drawingSnapshot: MindMapRenderer.DrawingSnapshot?
@@ -34,18 +60,9 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
     private(set) var zoom: CGFloat = 1 {
         didSet {
             zoomIndicator.display(scale: zoom)
-            if oldValue != zoom {
-                window?.invalidateCursorRects(for: self)
-            }
         }
     }
-    private(set) var offset: CGPoint = .zero {
-        didSet {
-            if oldValue != offset {
-                window?.invalidateCursorRects(for: self)
-            }
-        }
-    }
+    private(set) var offset: CGPoint = .zero
     private var didFit = false
     private(set) var hasUserAdjustedViewport = false
 
@@ -71,8 +88,8 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             if oldValue != selectedTopicIDs {
                 window?.invalidateCursorRects(for: self)
                 updateMarchingAntsTimer()
+                onSelectionChanged?()
             }
-            onSelectionChanged?()
         }
     }
     var primarySelectedTopicID: UUID? {
@@ -88,6 +105,9 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
     var resources: [String: Data] = [:] {
         didSet {
             renderer.resources = resources
+            for key in decodedResourceImages.keys where resources[key] != oldValue[key] {
+                decodedResourceImages.removeValue(forKey: key)
+            }
             needsDisplay = true
         }
     }
@@ -402,20 +422,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         } else if isSpaceKeyDown {
             addCursorRect(bounds, cursor: .openHand)
         } else {
-            for topicID in layoutResult.order {
-                for edge in eligibleResizeEdges(for: topicID) {
-                    if let zone = topicResizeHitZone(for: topicID, edge: edge) {
-                        addCursorRect(zone, cursor: .resizeLeftRight)
-                    }
-                }
-                if let rect = visibleTopicDisclosureRect(for: topicID) {
-                    addCursorRect(viewRect(for: rect), cursor: .pointingHand)
-                }
-                if noteBadgeSearchArea(for: topicID)?.intersects(visibleRect) == true,
-                   let badgeRect = noteBadgeRect(for: topicID) {
-                    addCursorRect(badgeRect, cursor: .pointingHand)
-                }
-            }
+            // Only register small interactive handles; per-topic cursors are updated dynamically in mouseMoved.
             if let id = hoveredNoteDisclosureID, let rect = noteDisclosureButton(for: id) {
                 addCursorRect(viewRect(for: rect), cursor: .pointingHand)
             }
@@ -443,6 +450,29 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         self.canvasTrackingArea = area
     }
 
+    private func updateHoverCursor(at location: CGPoint, resizeTarget: (topicID: UUID, edge: ResizeEdge)?) {
+        if isSpaceKeyDown {
+            NSCursor.openHand.set()
+        } else if resizeTarget != nil {
+            NSCursor.resizeLeftRight.set()
+        } else if topicDisclosureID(at: location) != nil
+            || noteBadgeTopicID(at: location) != nil
+            || noteDisclosureTopicID(at: location) != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+
+    private func hoverDirtyRect(for topicID: UUID?) -> CGRect {
+        guard let topicID, let frame = layoutResult.frames[topicID] else { return .null }
+        var rect = frame
+        if let disclosure = layoutResult.topicDisclosure(for: topicID) {
+            rect = rect.union(disclosure.rect)
+        }
+        return viewRect(for: rect).insetBy(dx: -24, dy: -24)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         let location = convert(event.locationInWindow, from: nil)
@@ -461,25 +491,18 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             return keepsHover ? id : nil
         }
         if newHovered != hoveredTopicID {
+            let dirty = hoverDirtyRect(for: hoveredTopicID).union(hoverDirtyRect(for: newHovered))
             hoveredTopicID = newHovered
-            needsDisplay = true
-            window?.invalidateCursorRects(for: self)
+            if dirty.isNull || dirty.isEmpty {
+                needsDisplay = true
+            } else {
+                setNeedsDisplay(dirty)
+            }
         }
 
         let newResize = topicResizeTarget(at: location)
-        if newResize?.topicID != hoveredResizeTarget?.topicID || newResize?.edge != hoveredResizeTarget?.edge {
-            hoveredResizeTarget = newResize
-            window?.invalidateCursorRects(for: self)
-            if newResize != nil {
-                NSCursor.resizeLeftRight.set()
-            } else if isSpaceKeyDown {
-                NSCursor.openHand.set()
-            } else if topicDisclosureID(at: location) != nil || noteBadgeTopicID(at: location) != nil || noteDisclosureTopicID(at: location) != nil {
-                NSCursor.pointingHand.set()
-            } else {
-                NSCursor.arrow.set()
-            }
-        }
+        hoveredResizeTarget = newResize
+        updateHoverCursor(at: location, resizeTarget: newResize)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -726,7 +749,12 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             offset.y += (layoutResult.bounds.minY - previousLayout.bounds.minY) * zoom
         }
         renderer = MindMapRenderer(theme: sheet.theme, config: config, fontName: sheet.theme.fontName, resources: resources)
-        drawingSnapshot = renderer.drawingSnapshot(sheet: previewSheet, layout: layoutResult)
+        let index = topicHits
+        if let existing = drawingSnapshot {
+            drawingSnapshot = existing.updating(sheet: previewSheet, layout: layoutResult, hitIndex: index, using: renderer)
+        } else {
+            drawingSnapshot = renderer.drawingSnapshot(sheet: previewSheet, layout: layoutResult, hitIndex: index)
+        }
         if let marker = selectedMarker, topic(containing: marker) == nil {
             clearMarkerSelection()
         }
@@ -831,8 +859,19 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
     }
 
     private func topicDisclosureID(at point: CGPoint) -> UUID? {
-        let point = layoutPoint(from: point)
-        return layoutResult.order.reversed().first { visibleTopicDisclosureRect(for: $0)?.contains(point) == true }
+        let lPoint = layoutPoint(from: point)
+        var bestID: UUID?
+        var bestOrder = -1
+        let positions = orderIndex
+        topicHits.visitNear(lPoint, padding: 48) { id, _ in
+            guard let rect = visibleTopicDisclosureRect(for: id), rect.contains(lPoint) else { return }
+            let pos = positions[id] ?? -1
+            if pos >= bestOrder {
+                bestOrder = pos
+                bestID = id
+            }
+        }
+        return bestID
     }
 
     private func keepsHoverOnTopicDisclosure(for id: UUID, at point: CGPoint) -> Bool {
@@ -859,29 +898,31 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         return nil
     }
 
+    private func pathContains(_ path: CGPath, point: CGPoint, hitMargin: CGFloat) -> Bool {
+        let bbox = path.boundingBox.insetBy(dx: -hitMargin, dy: -hitMargin)
+        guard bbox.contains(point) else { return false }
+        let stroked = path.copy(strokingWithWidth: hitMargin * 2, lineCap: .round, lineJoin: .round, miterLimit: 10)
+        return stroked.contains(point)
+    }
+
     private func topicIDNearConnector(at point: CGPoint) -> UUID? {
         let lPoint = layoutPoint(from: point)
         let hitMargin: CGFloat = max(14.0, 12.0 / max(zoom, 0.1))
+        let quickMargin = hitMargin + 32
 
         for (childID, parentID) in layoutResult.parents {
+            guard let quickBounds = layoutResult.connectorQuickBounds(for: childID),
+                  quickBounds.insetBy(dx: -quickMargin, dy: -quickMargin).contains(lPoint) else { continue }
             guard let connector = BranchGeometry.connector(to: childID, in: layoutResult, style: sheet.theme.branchStyle) else { continue }
-            let bbox = connector.path.boundingBox.insetBy(dx: -hitMargin, dy: -hitMargin)
-            if bbox.contains(lPoint) {
-                let stroked = connector.path.copy(strokingWithWidth: hitMargin * 2, lineCap: .round, lineJoin: .round, miterLimit: 10)
-                if stroked.contains(lPoint) {
-                    return parentID
-                }
+            if pathContains(connector.path, point: lPoint, hitMargin: hitMargin) {
+                return parentID
             }
         }
 
         for rootID in layoutResult.centralTopicIDs {
             guard let spine = BranchGeometry.spine(in: layoutResult, rootID: rootID) else { continue }
-            let bbox = spine.boundingBox.insetBy(dx: -hitMargin, dy: -hitMargin)
-            if bbox.contains(lPoint) {
-                let stroked = spine.copy(strokingWithWidth: hitMargin * 2, lineCap: .round, lineJoin: .round, miterLimit: 10)
-                if stroked.contains(lPoint) {
-                    return rootID
-                }
+            if pathContains(spine, point: lPoint, hitMargin: hitMargin) {
+                return rootID
             }
         }
         return nil
@@ -889,24 +930,18 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
 
     private func keepsHoverNearConnector(for id: UUID, at point: CGPoint) -> Bool {
         let hitMargin: CGFloat = max(18.0, 16.0 / max(zoom, 0.1))
-        for (childID, parentID) in layoutResult.parents where parentID == id {
+        let quickMargin = hitMargin + 32
+        for childID in childrenByParent[id, default: []] {
+            guard let quickBounds = layoutResult.connectorQuickBounds(for: childID),
+                  quickBounds.insetBy(dx: -quickMargin, dy: -quickMargin).contains(point) else { continue }
             guard let connector = BranchGeometry.connector(to: childID, in: layoutResult, style: sheet.theme.branchStyle) else { continue }
-            let bbox = connector.path.boundingBox.insetBy(dx: -hitMargin, dy: -hitMargin)
-            if bbox.contains(point) {
-                let stroked = connector.path.copy(strokingWithWidth: hitMargin * 2, lineCap: .round, lineJoin: .round, miterLimit: 10)
-                if stroked.contains(point) {
-                    return true
-                }
+            if pathContains(connector.path, point: point, hitMargin: hitMargin) {
+                return true
             }
         }
-        if let spine = BranchGeometry.spine(in: layoutResult, rootID: id) {
-            let bbox = spine.boundingBox.insetBy(dx: -hitMargin, dy: -hitMargin)
-            if bbox.contains(point) {
-                let stroked = spine.copy(strokingWithWidth: hitMargin * 2, lineCap: .round, lineJoin: .round, miterLimit: 10)
-                if stroked.contains(point) {
-                    return true
-                }
-            }
+        if let spine = BranchGeometry.spine(in: layoutResult, rootID: id),
+           pathContains(spine, point: point, hitMargin: hitMargin) {
+            return true
         }
         return false
     }
@@ -1025,11 +1060,23 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
     }
 
     private func noteBadgeTopicID(at point: CGPoint) -> UUID? {
-        layoutResult.order.reversed().first {
-            guard noteBadgeSearchArea(for: $0)?.contains(point) == true,
-                  let rect = noteBadgeRect(for: $0) else { return false }
-            return rect.insetBy(dx: 0, dy: -2).contains(point)
+        var candidates = selectedTopicIDs
+        if let hoveredTopicID { candidates.insert(hoveredTopicID) }
+        guard !candidates.isEmpty else { return nil }
+        let positions = orderIndex
+        var bestID: UUID?
+        var bestOrder = -1
+        for id in candidates {
+            guard noteBadgeSearchArea(for: id)?.contains(point) == true,
+                  let rect = noteBadgeRect(for: id),
+                  rect.insetBy(dx: 0, dy: -2).contains(point) else { continue }
+            let pos = positions[id] ?? -1
+            if pos >= bestOrder {
+                bestOrder = pos
+                bestID = id
+            }
         }
+        return bestID
     }
 
     private func noteBadgeSearchArea(for topicID: UUID) -> CGRect? {
@@ -1157,7 +1204,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         var hiddenIDs: Set<UUID> = []
         if let edit = editingTopicID { hiddenIDs.insert(edit) }
 
-        drawingSnapshot?.prepareText(in: ctx.boundingBoxOfClipPath, using: renderer)
+        drawingSnapshot?.prepareText(in: ctx.boundingBoxOfClipPath, using: renderer, measurer: measurer)
         if let drawingSnapshot {
             renderer.draw(
                 drawingSnapshot,
@@ -1170,6 +1217,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
                 hoveredNoteDisclosureID: hoveredNoteDisclosureID,
                 showsExpandedTopicControls: true,
                 markerImage: customMarkerImage,
+                resourceImage: decodedResourceImage,
                 in: ctx
             )
         }
@@ -1182,6 +1230,15 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         if let image = decodedMarkers[id] { return image }
         let image = sheet.markerIcons?[id]?.image()
         decodedMarkers[id] = image
+        return image
+    }
+
+    private func decodedResourceImage(_ name: String) -> CGImage? {
+        if let image = decodedResourceImages[name] { return image }
+        guard let data = resources[name],
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        decodedResourceImages[name] = image
         return image
     }
 
@@ -1452,20 +1509,13 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             if let targetID = candidateTargetTopicID(at: mousePt, excluding: sourceID),
                let targetFrame = layoutResult.frames[targetID] {
                 // Hovering over target topic: automatically snap to the edge midpoints of both topics (excluding branch link lines)
-                let targetCandidates = MindMapRenderer.candidateRelationshipSides(for: targetID, in: layoutResult)
-                let snappedToSide = targetCandidates.min(by: { s1, s2 in
-                    let p1 = viewPoint(from: MindMapRenderer.edgeMidpoint(of: targetFrame, side: s1))
-                    let p2 = viewPoint(from: MindMapRenderer.edgeMidpoint(of: targetFrame, side: s2))
-                    return hypot(p1.x - mousePt.x, p1.y - mousePt.y) < hypot(p2.x - mousePt.x, p2.y - mousePt.y)
-                }) ?? .top
-
+                let snappedToSide = MindMapRenderer.nearestRelationshipSide(
+                    for: targetID, frame: targetFrame, toward: layoutPoint(from: mousePt), in: layoutResult, fallback: .top
+                )
                 let targetMid = MindMapRenderer.edgeMidpoint(of: targetFrame, side: snappedToSide)
-                let sourceCandidates = MindMapRenderer.candidateRelationshipSides(for: sourceID, in: layoutResult)
-                let snappedFromSide = sourceCandidates.min(by: { s1, s2 in
-                    let p1 = MindMapRenderer.edgeMidpoint(of: sourceFrame, side: s1)
-                    let p2 = MindMapRenderer.edgeMidpoint(of: sourceFrame, side: s2)
-                    return hypot(p1.x - targetMid.x, p1.y - targetMid.y) < hypot(p2.x - targetMid.x, p2.y - targetMid.y)
-                }) ?? .right
+                let snappedFromSide = MindMapRenderer.nearestRelationshipSide(
+                    for: sourceID, frame: sourceFrame, toward: targetMid, in: layoutResult, fallback: .right
+                )
 
                 let (_, p1, p2, c1, c2) = MindMapRenderer.relationshipPath(
                     from: sourceFrame,
@@ -1511,7 +1561,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
                 ctx.strokePath()
 
                 // Draw snap guide dots at each candidate midpoint
-                for side in targetCandidates {
+                for side in MindMapRenderer.candidateRelationshipSides(for: targetID, in: layoutResult) {
                     let pt = MindMapRenderer.edgeMidpoint(of: targetFrame, side: side)
                     let vPt = viewPoint(from: pt)
                     let isSnapped = (side == snappedToSide)
@@ -1843,20 +1893,13 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             if let targetID = hitTargetID, targetID != sourceID,
                let targetFrame = layoutResult.frames[targetID],
                let sourceFrame = layoutResult.frames[sourceID] {
-                let targetCandidates = MindMapRenderer.candidateRelationshipSides(for: targetID, in: layoutResult)
-                let snappedToSide = targetCandidates.min(by: { s1, s2 in
-                    let p1 = viewPoint(from: MindMapRenderer.edgeMidpoint(of: targetFrame, side: s1))
-                    let p2 = viewPoint(from: MindMapRenderer.edgeMidpoint(of: targetFrame, side: s2))
-                    return hypot(p1.x - location.x, p1.y - location.y) < hypot(p2.x - location.x, p2.y - location.y)
-                }) ?? .top
-
+                let snappedToSide = MindMapRenderer.nearestRelationshipSide(
+                    for: targetID, frame: targetFrame, toward: layoutPoint(from: location), in: layoutResult, fallback: .top
+                )
                 let targetMid = MindMapRenderer.edgeMidpoint(of: targetFrame, side: snappedToSide)
-                let sourceCandidates = MindMapRenderer.candidateRelationshipSides(for: sourceID, in: layoutResult)
-                let snappedFromSide = sourceCandidates.min(by: { s1, s2 in
-                    let p1 = MindMapRenderer.edgeMidpoint(of: sourceFrame, side: s1)
-                    let p2 = MindMapRenderer.edgeMidpoint(of: sourceFrame, side: s2)
-                    return hypot(p1.x - targetMid.x, p1.y - targetMid.y) < hypot(p2.x - targetMid.x, p2.y - targetMid.y)
-                }) ?? .right
+                let snappedFromSide = MindMapRenderer.nearestRelationshipSide(
+                    for: sourceID, frame: sourceFrame, toward: targetMid, in: layoutResult, fallback: .right
+                )
 
                 addRelationship(from: sourceID, to: targetID, fromSide: snappedFromSide, toSide: snappedToSide)
             }
@@ -1989,10 +2032,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             break
 
         case .pan(let lastPoint):
-            let dx = location.x - lastPoint.x
-            let dy = location.y - lastPoint.y
-            offset.x += dx
-            offset.y += dy
+            offset = CGPoint(x: offset.x + (location.x - lastPoint.x), y: offset.y + (location.y - lastPoint.y))
             hasUserAdjustedViewport = true
             dragMode = .pan(lastPoint: location)
             updateEditorPosition()
@@ -2000,21 +2040,15 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
 
         case .rubberband(let origin, _):
             dragMode = .rubberband(origin: origin, current: location)
-            let box = CGRect(
-                x: min(origin.x, location.x),
-                y: min(origin.y, location.y),
-                width: abs(location.x - origin.x),
-                height: abs(location.y - origin.y)
+            let p1 = layoutPoint(from: origin)
+            let p2 = layoutPoint(from: location)
+            let layoutBox = CGRect(
+                x: min(p1.x, p2.x),
+                y: min(p1.y, p2.y),
+                width: abs(p2.x - p1.x),
+                height: abs(p2.y - p1.y)
             )
-
-            // Hit test visible nodes using layout frames dictionary
-            var newlySelected = Set<UUID>()
-            for (id, frame) in layoutResult.frames {
-                let vFrame = viewRect(for: frame)
-                if box.intersects(vFrame) {
-                    newlySelected.insert(id)
-                }
-            }
+            let newlySelected = Set(topicHits.topicsIntersecting(layoutBox))
             selectedTopicIDs = initialRubberbandSelection.union(newlySelected)
             needsDisplay = true
 
@@ -2080,15 +2114,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             let upLocation = convert(event.locationInWindow, from: nil)
             updateNoteDisclosureHover(at: upLocation)
             window?.invalidateCursorRects(for: self)
-            if isSpaceKeyDown {
-                NSCursor.openHand.set()
-            } else if topicResizeTarget(at: upLocation) != nil {
-                NSCursor.resizeLeftRight.set()
-            } else if topicDisclosureID(at: upLocation) != nil || noteBadgeTopicID(at: upLocation) != nil || noteDisclosureTopicID(at: upLocation) != nil {
-                NSCursor.pointingHand.set()
-            } else {
-                NSCursor.arrow.set()
-            }
+            updateHoverCursor(at: upLocation, resizeTarget: topicResizeTarget(at: upLocation))
             needsDisplay = true
         }
 
@@ -2194,8 +2220,7 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             zoom(by: factor, at: convert(event.locationInWindow, from: nil))
             return
         }
-        offset.x += event.scrollingDeltaX
-        offset.y += event.scrollingDeltaY
+        offset = CGPoint(x: offset.x + event.scrollingDeltaX, y: offset.y + event.scrollingDeltaY)
         hasUserAdjustedViewport = true
         refreshNoteDisclosureHover()
         updateEditorPosition()
@@ -3323,19 +3348,13 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             let fromID = sorted[0]
             let toID = sorted[1]
             if let fromFrame = layoutResult.frames[fromID], let toFrame = layoutResult.frames[toID] {
-                let toCandidates = MindMapRenderer.candidateRelationshipSides(for: toID, in: layoutResult)
-                let toSide = toCandidates.min(by: { s1, s2 in
-                    let p1 = MindMapRenderer.edgeMidpoint(of: toFrame, side: s1)
-                    let p2 = MindMapRenderer.edgeMidpoint(of: toFrame, side: s2)
-                    return hypot(p1.x - fromFrame.midX, p1.y - fromFrame.midY) < hypot(p2.x - fromFrame.midX, p2.y - fromFrame.midY)
-                })
-                let targetMid = toSide.map { MindMapRenderer.edgeMidpoint(of: toFrame, side: $0) } ?? toFrame.origin
-                let fromCandidates = MindMapRenderer.candidateRelationshipSides(for: fromID, in: layoutResult)
-                let fromSide = fromCandidates.min(by: { s1, s2 in
-                    let p1 = MindMapRenderer.edgeMidpoint(of: fromFrame, side: s1)
-                    let p2 = MindMapRenderer.edgeMidpoint(of: fromFrame, side: s2)
-                    return hypot(p1.x - targetMid.x, p1.y - targetMid.y) < hypot(p2.x - targetMid.x, p2.y - targetMid.y)
-                })
+                let toSide = MindMapRenderer.nearestRelationshipSide(
+                    for: toID, frame: toFrame, toward: CGPoint(x: fromFrame.midX, y: fromFrame.midY), in: layoutResult
+                )
+                let targetMid = MindMapRenderer.edgeMidpoint(of: toFrame, side: toSide)
+                let fromSide = MindMapRenderer.nearestRelationshipSide(
+                    for: fromID, frame: fromFrame, toward: targetMid, in: layoutResult
+                )
                 addRelationship(from: fromID, to: toID, fromSide: fromSide, toSide: toSide)
             } else {
                 addRelationship(from: fromID, to: toID)
@@ -3923,36 +3942,20 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
     }
 
     @objc func copyAsMarkdownList(_ sender: Any?) {
-        let selectedTopics = selectedTopicIDs.compactMap { sheet.topic(withID: $0) }
-        let md: String
-        if !selectedTopics.isEmpty {
-            md = selectedTopics.map { MarkdownFormat.export(topic: $0, style: .list) }.joined(separator: "\n")
-        } else {
-            md = sheet.centralTopics.map { MarkdownFormat.export(topic: $0, style: .list) }.joined(separator: "\n\n")
-        }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(md, forType: .string)
-
-        if selectedTopics.count == 1, let topic = selectedTopics.first {
-            if let data = try? JSONEncoder().encode(topic) {
-                pasteboard.setData(data, forType: Self.topicUTIPasteboardType)
-            }
-        } else if selectedTopics.isEmpty, sheet.additionalRoots.isEmpty {
-            if let data = try? JSONEncoder().encode(sheet.root) {
-                pasteboard.setData(data, forType: Self.topicUTIPasteboardType)
-            }
-        }
-        NSSound(named: "Tink")?.play()
+        copyAsMarkdown(style: .list, selectedSeparator: "\n")
     }
 
     @objc func copyAsMarkdownOutline(_ sender: Any?) {
+        copyAsMarkdown(style: .headings, selectedSeparator: "\n\n")
+    }
+
+    private func copyAsMarkdown(style: MarkdownFormat.Style, selectedSeparator: String) {
         let selectedTopics = selectedTopicIDs.compactMap { sheet.topic(withID: $0) }
         let md: String
         if !selectedTopics.isEmpty {
-            md = selectedTopics.map { MarkdownFormat.export(topic: $0, style: .headings) }.joined(separator: "\n\n")
+            md = selectedTopics.map { MarkdownFormat.export(topic: $0, style: style) }.joined(separator: selectedSeparator)
         } else {
-            md = sheet.centralTopics.map { MarkdownFormat.export(topic: $0, style: .headings) }.joined(separator: "\n\n")
+            md = sheet.centralTopics.map { MarkdownFormat.export(topic: $0, style: style) }.joined(separator: "\n\n")
         }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
