@@ -1,21 +1,161 @@
 import AppKit
 import MindKit
 
+/// Destructive footer action button with hover/press feedback that adapts cleanly across light and dark themes.
+private final class MarkerDeleteButton: NSButton {
+    private var isHovered = false {
+        didSet {
+            if oldValue != isHovered { needsDisplay = true }
+        }
+    }
+    private var trackingArea: NSTrackingArea?
+
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        bezelStyle = .regularSquare
+        controlSize = .small
+        font = .systemFont(ofSize: 12, weight: .medium)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let titleFont = font ?? .systemFont(ofSize: 12, weight: .medium)
+        let titleWidth = (title as NSString).size(withAttributes: [.font: titleFont]).width
+        return NSSize(width: ceil(titleWidth) + 40, height: 28)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            isHovered = false
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let tint = NSColor.systemRed
+
+            let fillAlpha: CGFloat
+            let borderAlpha: CGFloat
+            if isHighlighted && isEnabled {
+                fillAlpha = isDark ? 0.30 : 0.20
+                borderAlpha = isDark ? 0.44 : 0.34
+            } else if isHovered && isEnabled {
+                fillAlpha = isDark ? 0.22 : 0.14
+                borderAlpha = isDark ? 0.38 : 0.28
+            } else {
+                fillAlpha = isDark ? 0.14 : 0.08
+                borderAlpha = isDark ? 0.28 : 0.20
+            }
+
+            let radius: CGFloat = 7
+            let trackPath = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+            tint.withAlphaComponent(fillAlpha).setFill()
+            trackPath.fill()
+
+            let borderRect = bounds.insetBy(dx: 0.25, dy: 0.25)
+            let borderPath = NSBezierPath(roundedRect: borderRect, xRadius: radius - 0.25, yRadius: radius - 0.25)
+            borderPath.lineWidth = 0.5
+            tint.withAlphaComponent(borderAlpha).setStroke()
+            borderPath.stroke()
+
+            let titleFont = font ?? .systemFont(ofSize: 12, weight: .medium)
+            let attributed = NSAttributedString(string: title, attributes: [
+                .font: titleFont,
+                .foregroundColor: tint
+            ])
+            let textSize = attributed.size()
+
+            let iconConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+                .applying(.init(paletteColors: [tint]))
+            let icon = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)?
+                .withSymbolConfiguration(iconConfig)
+            let iconSize = icon?.size ?? .zero
+            let iconGap: CGFloat = icon != nil ? 5 : 0
+            let totalWidth = iconSize.width + iconGap + textSize.width
+            let startX = round(bounds.midX - totalWidth / 2)
+
+            if let icon {
+                let iconRect = NSRect(
+                    x: startX,
+                    y: round(bounds.midY - iconSize.height / 2),
+                    width: iconSize.width,
+                    height: iconSize.height
+                )
+                icon.draw(in: iconRect)
+            }
+
+            let textRect = NSRect(
+                x: startX + iconSize.width + iconGap,
+                y: round(bounds.midY - textSize.height / 2),
+                width: ceil(textSize.width),
+                height: ceil(textSize.height)
+            )
+            attributed.draw(in: textRect)
+        }
+    }
+}
+
 /// Puts the visual marker panel beside a selected marker without adding views to every topic.
 @MainActor
 final class TopicMarkerPopover: NSObject {
-    private let popover = NSPopover()
-    private let markerGridStack = NSStackView()
+    private static let horizontalInset: CGFloat = 14
+    private static let verticalInset: CGFloat = 14
+    private static let sectionSpacing: CGFloat = 12
     private static let columns = 11
+
+    private let popover = NSPopover()
+    private let content = NSView()
+    private let controls = NSStackView()
+    private let markerGridStack = NSStackView()
     private let customHeader = NSTextField(labelWithString: "")
     private let customGrid = NSStackView()
     private let customScroll = NSScrollView()
     private let customSection = NSStackView()
+    private let footerDivider = NSView()
     private var customHeight: NSLayoutConstraint?
     private var activeTopic: Topic?
     private var activeMarkerIndex: Int?
     private var embeddedIcons: [ImportedMarkerIcon] = []
-    private let delete = ChromeCapsuleButton()
+    private let delete = MarkerDeleteButton()
     private var chrome: CanvasChrome?
     private var currentMarker: Marker?
     private var onChange: ((Marker?, ImportedMarkerIcon?) -> Void)?
@@ -37,7 +177,7 @@ final class TopicMarkerPopover: NSObject {
         customScroll.documentView = customGrid
         customSection.orientation = .vertical
         customSection.alignment = .leading
-        customSection.spacing = 5
+        customSection.spacing = 6
         customSection.addArrangedSubview(customHeader)
         customSection.addArrangedSubview(customScroll)
         let gridWidth = CGFloat(Self.columns) * (MarkerButton.side + MarkerButton.spacing) - MarkerButton.spacing
@@ -48,39 +188,50 @@ final class TopicMarkerPopover: NSObject {
         customHeight = height
         customSection.isHidden = true
 
+        footerDivider.wantsLayer = true
+        footerDivider.translatesAutoresizingMaskIntoConstraints = false
+
         delete.target = self
         delete.action = #selector(deleteMarker(_:))
         delete.keyEquivalent = "\u{08}"
         delete.keyEquivalentModifierMask = []
         delete.refusesFirstResponder = true
         delete.focusRingType = .none
+        delete.translatesAutoresizingMaskIntoConstraints = false
 
-        let actions = NSStackView(views: [NSView(), delete])
-        actions.orientation = .horizontal
-        actions.alignment = .centerY
-        actions.spacing = PageLayout.spacing
+        let footer = NSStackView(views: [footerDivider, delete])
+        footer.orientation = .vertical
+        footer.alignment = .leading
+        footer.spacing = 10
 
-        let controls = NSStackView(views: [markerGridStack, customSection, actions])
         controls.orientation = .vertical
         controls.alignment = .leading
-        controls.spacing = PageLayout.spacing
+        controls.spacing = Self.sectionSpacing
         controls.translatesAutoresizingMaskIntoConstraints = false
+        controls.addArrangedSubview(markerGridStack)
+        controls.addArrangedSubview(customSection)
+        controls.addArrangedSubview(footer)
 
-        let content = NSView()
         content.wantsLayer = true
         content.addSubview(controls)
+        let safeArea = content.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            actions.widthAnchor.constraint(equalTo: controls.widthAnchor),
-            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: PageLayout.insets.left),
-            controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -PageLayout.insets.right),
-            controls.topAnchor.constraint(equalTo: content.topAnchor, constant: PageLayout.insets.top),
-            controls.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -PageLayout.insets.bottom)
+            footer.widthAnchor.constraint(equalTo: controls.widthAnchor),
+            footerDivider.widthAnchor.constraint(equalTo: footer.widthAnchor),
+            footerDivider.heightAnchor.constraint(equalToConstant: 1),
+            delete.widthAnchor.constraint(equalTo: footer.widthAnchor),
+            delete.heightAnchor.constraint(equalToConstant: 28),
+            controls.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: Self.horizontalInset),
+            controls.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -Self.horizontalInset),
+            controls.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: Self.verticalInset),
+            controls.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -Self.verticalInset)
         ])
 
         let controller = NSViewController()
         controller.view = content
         popover.contentViewController = controller
         popover.behavior = .transient
+        popover.hasFullSizeContent = true
         reloadLanguage()
         NotificationCenter.default.addObserver(self, selector: #selector(refreshCustomIcons),
                                                name: MarkerPaletteUsage.didChange, object: nil)
@@ -93,9 +244,10 @@ final class TopicMarkerPopover: NSObject {
 
     func applyChrome(_ chrome: CanvasChrome) {
         self.chrome = chrome
-        popover.contentViewController?.view.layer?.backgroundColor = chrome.panel.cgColor
+        content.layer?.backgroundColor = chrome.panel.cgColor
         customHeader.textColor = chrome.secondaryText
-        delete.applyChrome(chrome)
+        footerDivider.layer?.backgroundColor = chrome.separator.withAlphaComponent(0.75).cgColor
+        delete.needsDisplay = true
         for case let row as NSStackView in markerGridStack.arrangedSubviews + customGrid.arrangedSubviews {
             for case let button as MarkerButton in row.arrangedSubviews {
                 button.applyChrome(chrome)
@@ -116,6 +268,9 @@ final class TopicMarkerPopover: NSObject {
         rebuildMarkerPalette(for: topic, at: index, current: current)
         refreshCustomIcons()
         MarkerPaletteUsage.loadLibraryIfNeeded()
+        if let chrome {
+            content.layer?.backgroundColor = chrome.panel.cgColor
+        }
         popover.appearance = view.effectiveAppearance
         popover.show(relativeTo: rect, of: view, preferredEdge: .minY)
     }
@@ -164,8 +319,16 @@ final class TopicMarkerPopover: NSObject {
         let clip = customScroll.contentView
         clip.scroll(to: NSPoint(x: 0, y: customGrid.isFlipped ? 0 : max(0, size.height - (customHeight?.constant ?? 0))))
         customScroll.reflectScrolledClipView(clip)
-        popover.contentViewController?.view.layoutSubtreeIfNeeded()
-        popover.contentSize = popover.contentViewController?.view.fittingSize ?? .zero
+        updatePopoverContentSize()
+    }
+
+    private func updatePopoverContentSize() {
+        content.layoutSubtreeIfNeeded()
+        let controlsSize = controls.fittingSize
+        popover.contentSize = NSSize(
+            width: controlsSize.width + Self.horizontalInset * 2,
+            height: controlsSize.height + Self.verticalInset * 2
+        )
     }
 
     private struct IconAppearance: Hashable {
