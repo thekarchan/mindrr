@@ -77,9 +77,10 @@ final class ShortcutListView: NSView, NSSearchFieldDelegate {
     }
 
     private func configureSettingsHeader(after form: NSView, inset: CGFloat) {
+        let divider = separator()
         let heading = NSTextField(labelWithString: "")
-        heading.font = .systemFont(ofSize: 12, weight: .semibold)
-        heading.textColor = .secondaryLabelColor
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        heading.textColor = .labelColor
         self.heading = heading
 
         let slot = NSView()
@@ -89,7 +90,7 @@ final class ShortcutListView: NSView, NSSearchFieldDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             document.addSubview(view)
         }
-        for view in [heading, search] {
+        for view in [divider, heading, search] {
             view.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(view)
         }
@@ -109,10 +110,13 @@ final class ShortcutListView: NSView, NSSearchFieldDelegate {
             top,
             header.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: slot.trailingAnchor),
-            heading.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+            divider.topAnchor.constraint(equalTo: header.topAnchor),
+            divider.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: inset),
+            divider.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -inset),
+            heading.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 16),
             heading.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: inset),
-            search.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 8),
-            search.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -8),
+            search.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 10),
+            search.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -10),
             search.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
             search.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -inset)
         ])

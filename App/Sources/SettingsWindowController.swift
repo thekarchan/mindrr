@@ -33,8 +33,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private static let contentWidth: CGFloat = 560
     private static let controlWidth: CGFloat = 280
     private static let formHorizontalInset: CGFloat = 32
-    private static let sectionSpacing: CGFloat = 20
-    private static let rowSpacing: CGFloat = 12
+    private static let sectionSpacing: CGFloat = 16
+    private static let rowSpacing: CGFloat = 10
     private static let themes = ["Default", "Dark", "Nord", "Solarized Light", "Monokai", "Forest", "Oceanic", "Lavender"]
     private static let branchStyles: [BranchStyle] = [.curve, .straight, .rightAngle]
     private static let shapes: [NodeShape] = [.roundedRect, .rectangle, .capsule, .underline]
@@ -199,14 +199,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             rows: [
                 (String(localized: "Language"), language),
                 (String(localized: "Appearance"), appearance),
-                (String(localized: "When the Last Window Closes"), lastWindow)
-            ],
-            to: form
-        )
-
-        addSection(
-            title: nil,
-            rows: [
+                (String(localized: "When the Last Window Closes"), lastWindow),
                 (String(localized: "Autosave Location"), autosaveRowControl())
             ],
             to: form
@@ -220,6 +213,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         addSection(
             title: String(localized: "Watermark"),
+            helpText: String(localized: "Subtle watermark applied to exported and copied PNG images."),
             rows: watermarkRows,
             to: form
         )
@@ -320,22 +314,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         field.lineBreakMode = .byTruncatingTail
         field.usesSingleLineMode = true
         watermarkTextField = field
-
-        let hint = NSTextField(wrappingLabelWithString: String(localized: "Subtle watermark applied to exported and copied PNG images."))
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-
-        let stack = NSStackView(views: [field, hint])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        field.translatesAutoresizingMaskIntoConstraints = false
-        hint.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            field.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            hint.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-        return stack
+        return field
     }
 
     @objc private func watermarkSwitchChanged(_ sender: NSSwitch) {
@@ -697,16 +676,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return form
     }
 
-    private func addSection(title: String?, rows: [(label: String, control: NSView)], to form: NSStackView) {
+    private func addSection(title: String?, helpText: String? = nil, rows: [(label: String, control: NSView)], to form: NSStackView) {
+        if !form.arrangedSubviews.isEmpty {
+            let divider = separator()
+            form.addArrangedSubview(divider)
+            divider.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -2 * Self.formHorizontalInset).isActive = true
+        }
+
         let section = NSStackView()
         section.orientation = .vertical
         section.alignment = .leading
         section.spacing = Self.rowSpacing
 
         if let title {
-            let heading = sectionHeading(title)
-            section.addArrangedSubview(heading)
-            section.setCustomSpacing(8, after: heading)
+            let headingView: NSView
+            if let helpText {
+                headingView = sectionHeadingWithHelp(title, helpText: helpText)
+            } else {
+                headingView = sectionHeading(title)
+            }
+            section.addArrangedSubview(headingView)
+            section.setCustomSpacing(10, after: headingView)
         }
 
         for item in rows {
@@ -721,9 +711,30 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func sectionHeading(_ title: String) -> NSTextField {
         let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 12, weight: .semibold)
-        heading.textColor = .secondaryLabelColor
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        heading.textColor = .labelColor
         return heading
+    }
+
+    private func sectionHeadingWithHelp(_ title: String, helpText: String) -> NSView {
+        let heading = sectionHeading(title)
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: helpText)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+        icon.contentTintColor = .secondaryLabelColor
+        icon.toolTip = helpText
+        icon.setAccessibilityLabel(helpText)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 14),
+            icon.heightAnchor.constraint(equalToConstant: 14)
+        ])
+
+        let stack = NSStackView(views: [heading, icon])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 5
+        return stack
     }
 
     private func makeFormRow(title: String, control: NSView) -> NSView {
