@@ -2,7 +2,7 @@ import AppKit
 import MindKit
 
 /// Presents the user's app preferences and the keyboard shortcut reference.
-final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     static let shared = SettingsWindowController()
 
     private enum Tab: Int, CaseIterable {
@@ -27,6 +27,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var tabContent: NSView?
     private var shortcuts: ShortcutListView?
     private weak var copyMCPButton: NSButton?
+    private weak var watermarkTextField: NSTextField?
     private var copyMCPFeedbackReset: DispatchWorkItem?
 
     private static let contentWidth: CGFloat = 560
@@ -103,6 +104,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         copyMCPFeedbackReset?.cancel()
         copyMCPFeedbackReset = nil
         copyMCPButton = nil
+        watermarkTextField = nil
         tabContent?.removeFromSuperview()
 
         let content: NSView
@@ -210,6 +212,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             to: form
         )
 
+        var watermarkRows: [(label: String, control: NSView)] = [
+            (String(localized: "Enable Watermark"), watermarkSwitchControl())
+        ]
+        if AppWatermarkSettings.isEnabled {
+            watermarkRows.append((String(localized: "Watermark Text"), watermarkTextControl()))
+        }
+        addSection(
+            title: String(localized: "Watermark"),
+            rows: watermarkRows,
+            to: form
+        )
+
         var aiRows: [(label: String, control: NSView)] = [
             (String(localized: "Enable MCP Server"), aiAccessSwitchControl())
         ]
@@ -280,6 +294,67 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         } else {
             return url.path
         }
+    }
+
+    private func watermarkSwitchControl() -> NSView {
+        let toggle = NSSwitch()
+        toggle.state = AppWatermarkSettings.isEnabled ? .on : .off
+        toggle.target = self
+        toggle.action = #selector(watermarkSwitchChanged(_:))
+        toggle.setAccessibilityLabel(String(localized: "Enable Watermark"))
+
+        let stack = NSStackView(views: [NSView(), toggle])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.distribution = .fill
+        return stack
+    }
+
+    private func watermarkTextControl() -> NSView {
+        let field = NSTextField()
+        field.stringValue = AppWatermarkSettings.text
+        field.placeholderString = String(localized: "Enter watermark text")
+        field.delegate = self
+        field.target = self
+        field.action = #selector(watermarkTextSubmitted(_:))
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        watermarkTextField = field
+
+        let hint = NSTextField(wrappingLabelWithString: String(localized: "Subtle watermark applied to exported and copied PNG images."))
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+
+        let stack = NSStackView(views: [field, hint])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        field.translatesAutoresizingMaskIntoConstraints = false
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            field.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            hint.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        return stack
+    }
+
+    @objc private func watermarkSwitchChanged(_ sender: NSSwitch) {
+        let enabled = sender.state == .on
+        AppWatermarkSettings.isEnabled = enabled
+        showTab(.general)
+        if enabled, AppWatermarkSettings.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let field = watermarkTextField {
+            window?.makeFirstResponder(field)
+        }
+    }
+
+    @objc private func watermarkTextSubmitted(_ sender: NSTextField) {
+        AppWatermarkSettings.text = sender.stringValue
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === watermarkTextField else { return }
+        AppWatermarkSettings.text = field.stringValue
     }
 
     private func aiAccessSwitchControl() -> NSView {

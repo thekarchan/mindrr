@@ -97,3 +97,26 @@ enum AppDefaultStyle {
         )
     }
 }
+
+/// Manages persistent user preferences for subtle PNG export/copy watermarks.
+enum AppWatermarkSettings {
+    private static let enabledKey = "ExportWatermarkEnabled"
+    private static let textKey = "ExportWatermarkText"
+
+    static var isEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
+    }
+
+    static var text: String {
+        get { UserDefaults.standard.string(forKey: textKey) ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: textKey) }
+    }
+
+    /// Returns the trimmed watermark text when enabled and non-empty; otherwise `nil`.
+    static var activeText: String? {
+        guard isEnabled else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}

@@ -340,6 +340,14 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             }
         }
 
+        // Shift + Command + C: Copy Selection as PNG Image
+        if flags == [.command, .shift], !selectedTopicIDs.isEmpty {
+            if event.charactersIgnoringModifiers?.lowercased() == "c" {
+                copySelectionAsPNG(nil)
+                return true
+            }
+        }
+
         return super.performKeyEquivalent(with: event)
     }
 
@@ -2501,6 +2509,11 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             copyOutlineItem.target = self
             copyOutlineItem.representedObject = targetID
 
+            let copyPNGItem = menu.addItem(withTitle: String(localized: "Copy Selection as PNG Image"), action: #selector(contextCopySelectionAsPNG(_:)), keyEquivalent: "C")
+            copyPNGItem.keyEquivalentModifierMask = [.command, .shift]
+            copyPNGItem.target = self
+            copyPNGItem.representedObject = targetID
+
             menu.addItem(NSMenuItem.separator())
             if isSummaryTopic {
                 let deleteItem = menu.addItem(withTitle: String(localized: "Delete Summary"), action: #selector(contextDeleteSummary(_:)), keyEquivalent: "\u{08}")
@@ -2511,6 +2524,11 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
                 deleteItem.target = self
             }
         } else {
+            if !selectedTopicIDs.isEmpty {
+                let copyPNGItem = menu.addItem(withTitle: String(localized: "Copy Selection as PNG Image"), action: #selector(copySelectionAsPNG(_:)), keyEquivalent: "C")
+                copyPNGItem.keyEquivalentModifierMask = [.command, .shift]
+                copyPNGItem.target = self
+            }
             let copyAllListItem = menu.addItem(withTitle: String(localized: "Copy All as Markdown List"), action: #selector(copyAsMarkdownList(_:)), keyEquivalent: "")
             copyAllListItem.target = self
             let copyAllOutlineItem = menu.addItem(withTitle: String(localized: "Copy All as Markdown Outline"), action: #selector(copyAsMarkdownOutline(_:)), keyEquivalent: "")
@@ -2622,6 +2640,15 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
             selectedTopicIDs = [topicID]
         }
         copyAsMarkdownOutline(sender)
+    }
+
+    @objc private func contextCopySelectionAsPNG(_ sender: Any?) {
+        if selectedTopicIDs.isEmpty,
+           let menuItem = sender as? NSMenuItem,
+           let topicID = menuItem.representedObject as? UUID {
+            selectedTopicIDs = [topicID]
+        }
+        copySelectionAsPNG(sender)
     }
 
     @objc private func contextPreviewImage(_ sender: NSMenuItem) {
@@ -3859,6 +3886,9 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
         if menuItem.action == #selector(redo(_:)) {
             return undoManager?.canRedo == true
         }
+        if menuItem.action == #selector(copySelectionAsPNG(_:)) {
+            return !selectedTopicIDs.isEmpty
+        }
 
         guard let selectedID = primarySelectedTopicID, let tree = sheet.topicTree(containing: selectedID), selectedID != tree.id else {
             if menuItem.action == #selector(moveTopicUp(_:)) ||
@@ -3947,6 +3977,39 @@ final class MindrrCanvasView: NSView, NSMenuItemValidation {
 
     @objc func copyAsMarkdownOutline(_ sender: Any?) {
         copyAsMarkdown(style: .headings, selectedSeparator: "\n\n")
+    }
+
+    @objc func copySelectionAsPNG(_ sender: Any?) {
+        let targetIDs = selectedTopicIDs
+        guard !targetIDs.isEmpty else { return }
+        let scale: CGFloat = 2
+        guard let pngData = PNGExporter.selectionData(
+            sheet: sheet,
+            layout: layoutResult,
+            selectedTopicIDs: targetIDs,
+            scale: scale,
+            padding: 10,
+            cornerRadius: 12,
+            watermarkText: AppWatermarkSettings.activeText,
+            resources: resources
+        ) else { return }
+
+        let item = NSPasteboardItem()
+        item.setData(pngData, forType: .png)
+        if let rep = NSBitmapImageRep(data: pngData) {
+            rep.size = NSSize(
+                width: CGFloat(rep.pixelsWide) / scale,
+                height: CGFloat(rep.pixelsHigh) / scale
+            )
+            if let tiffData = rep.tiffRepresentation {
+                item.setData(tiffData, forType: .tiff)
+            }
+        }
+
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        NSSound(named: "Tink")?.play()
     }
 
     private func copyAsMarkdown(style: MarkdownFormat.Style, selectedSeparator: String) {

@@ -375,6 +375,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             keyEquivalent: "C"
         )
         copyOutlineItem.keyEquivalentModifierMask = [.command, .option, .shift]
+        let copyPNGItem = editMenu.addItem(
+            withTitle: String(localized: "Copy Selection as PNG Image"),
+            action: #selector(MindrrCanvasView.copySelectionAsPNG(_:)),
+            keyEquivalent: "C"
+        )
+        copyPNGItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(withTitle: String(localized: "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         let duplicateItem = editMenu.addItem(withTitle: String(localized: "Duplicate"), action: #selector(MindrrCanvasView.duplicateSelected(_:)), keyEquivalent: "d")
         duplicateItem.keyEquivalentModifierMask = [.command]

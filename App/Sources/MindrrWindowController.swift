@@ -580,6 +580,9 @@ final class MindrrWindowController: NSWindowController {
             menuItem.state = inspectorButtonState(.markers)
             return true
         }
+        if menuItem.action == #selector(copySelectionAsPNG(_:)) {
+            return !(canvasView?.selectedTopicIDs.isEmpty ?? true)
+        }
         if menuItem.action == #selector(selectTextAlignmentFromMenu(_:)) {
             guard let canvas = canvasView, let raw = menuItem.representedObject as? String,
                   let alignment = TopicTextAlignment(rawValue: raw) else { return false }
@@ -645,9 +648,16 @@ final class MindrrWindowController: NSWindowController {
         presentExportPanel(fileExtension: "png", contentTypes: [.png]) { [self] doc, sheet, url in
             let layout = exportLayout(for: sheet)
             let resources = doc.resources
+            let watermarkText = AppWatermarkSettings.activeText
             Task.detached(priority: .userInitiated) {
                 try? DiagnosticLogStore.shared.track("Export PNG") {
-                    guard let data = PNGExporter.data(sheet: sheet, layout: layout, scale: 2, resources: resources) else {
+                    guard let data = PNGExporter.data(
+                        sheet: sheet,
+                        layout: layout,
+                        scale: 2,
+                        watermarkText: watermarkText,
+                        resources: resources
+                    ) else {
                         throw FileConversionError.imageEncodingFailed
                     }
                     try data.write(to: url, options: .atomic)
@@ -724,6 +734,10 @@ final class MindrrWindowController: NSWindowController {
 
     @objc func copyAsMarkdownOutline(_ sender: Any?) {
         canvasView?.copyAsMarkdownOutline(sender)
+    }
+
+    @objc func copySelectionAsPNG(_ sender: Any?) {
+        canvasView?.copySelectionAsPNG(sender)
     }
 
     @objc func exportOPML(_ sender: Any?) {

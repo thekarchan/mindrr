@@ -187,6 +187,7 @@ final class CommandPaletteWindowController: NSWindowController, NSSearchFieldDel
             // Copy
             PaletteCommand(id: "copy.md.list", title: String(localized: "Copy as Markdown List"), category: "EDIT", shortcut: "⌥⌘C", action: { $0.copyAsMarkdownList(nil) }),
             PaletteCommand(id: "copy.md.outline", title: String(localized: "Copy as Markdown Outline"), category: "EDIT", shortcut: "⌥⇧⌘C", action: { $0.copyAsMarkdownOutline(nil) }),
+            PaletteCommand(id: "copy.selection.png", title: String(localized: "Copy Selection as PNG Image"), category: "EDIT", shortcut: "⇧⌘C", action: { $0.copySelectionAsPNG(nil) }),
 
             // Import
             PaletteCommand(id: "import.xmind", title: String(localized: "Import from XMind"), category: "IMPORT", shortcut: nil, action: { $0.importXMind(nil) }),

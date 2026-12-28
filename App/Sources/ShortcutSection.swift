@@ -29,6 +29,7 @@ struct ShortcutSection {
                 Item("⌘D", String(localized: "Duplicate Selected Topic")),
                 Item("⌥⌘C", String(localized: "Copy as Markdown List")),
                 Item("⌥⇧⌘C", String(localized: "Copy as Markdown Outline")),
+                Item("⇧⌘C", String(localized: "Copy Selection as PNG Image")),
                 Item(String(localized: "Esc"), String(localized: "Cancel Editing / Deselect")),
                 Item("⌘Z", String(localized: "Undo (Back)"), aliases: ["回退", "撤销", "undo", "back"]),
                 Item("⇧⌘Z", String(localized: "Redo (Forward)"), aliases: ["前进", "重做", "redo", "forward"])

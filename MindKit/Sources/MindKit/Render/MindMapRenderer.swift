@@ -51,6 +51,7 @@ public struct MindMapRenderer {
     public func draw(
         sheet: Sheet,
         layout: LayoutResult,
+        includedTopicIDs: Set<UUID>? = nil,
         selectedTopicIDs: Set<UUID> = [],
         hiddenTextTopicIDs: Set<UUID> = [],
         selectedRelationshipID: UUID? = nil,
@@ -65,6 +66,7 @@ public struct MindMapRenderer {
         draw(
             sheet: sheet, layout: layout, topics: sheet.outlinedTopics(), preparedText: [:],
             hitIndex: nil,
+            includedTopicIDs: includedTopicIDs,
             selectedTopicIDs: selectedTopicIDs, hiddenTextTopicIDs: hiddenTextTopicIDs,
             selectedRelationshipID: selectedRelationshipID, editingRelationshipID: editingRelationshipID,
             hoveredTopicID: hoveredTopicID, hoveredNoteDisclosureID: hoveredNoteDisclosureID,
@@ -220,6 +222,7 @@ public struct MindMapRenderer {
     private func draw(
         sheet: Sheet, layout: LayoutResult, topics: [UUID: OutlinedTopic], preparedText: [UUID: PreparedTopicText],
         hitIndex: TopicHitIndex?,
+        includedTopicIDs: Set<UUID>? = nil,
         relationshipPreview: Relationship? = nil,
         selectedTopicIDs: Set<UUID>, hiddenTextTopicIDs: Set<UUID>, selectedRelationshipID: UUID?,
         editingRelationshipID: UUID? = nil, hoveredTopicID: UUID?, hoveredNoteDisclosureID: UUID?,
@@ -230,15 +233,16 @@ public struct MindMapRenderer {
     ) {
         drawBackground(in: ctx)
         ctx.saveGState()
-        clipOutsideNodes(topics: topics, layout: layout, hitIndex: hitIndex, in: ctx)
-        drawBranches(layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
-        drawSummaries(sheet: sheet, layout: layout, selectedTopicIDs: selectedTopicIDs, in: ctx)
+        clipOutsideNodes(topics: topics, layout: layout, hitIndex: hitIndex, includedTopicIDs: includedTopicIDs, in: ctx)
+        drawBranches(layout: layout, includedTopicIDs: includedTopicIDs, selectedTopicIDs: selectedTopicIDs, in: ctx)
+        drawSummaries(sheet: sheet, layout: layout, includedTopicIDs: includedTopicIDs, selectedTopicIDs: selectedTopicIDs, in: ctx)
         ctx.restoreGState()
         drawNodes(
             topics: topics,
             preparedText: preparedText,
             layout: layout,
             hitIndex: hitIndex,
+            includedTopicIDs: includedTopicIDs,
             selectedTopicIDs: selectedTopicIDs,
             hiddenTextTopicIDs: hiddenTextTopicIDs,
             summaryTopicIDs: layout.summaryTopicIDs,
@@ -251,7 +255,8 @@ public struct MindMapRenderer {
             canvasBackground: contrastBackground(for: sheet),
             in: ctx
         )
-        drawRelationships(sheet: sheet, layout: layout, selectedRelationshipID: selectedRelationshipID,
+        drawRelationships(sheet: sheet, layout: layout, includedTopicIDs: includedTopicIDs,
+                          selectedRelationshipID: selectedRelationshipID,
                           editingRelationshipID: editingRelationshipID, preview: relationshipPreview, in: ctx)
     }
 
@@ -260,6 +265,7 @@ public struct MindMapRenderer {
     private func drawSummaries(
         sheet: Sheet,
         layout: LayoutResult,
+        includedTopicIDs: Set<UUID>?,
         selectedTopicIDs: Set<UUID>,
         in ctx: CGContext
     ) {
@@ -273,6 +279,10 @@ public struct MindMapRenderer {
         ctx.setLineJoin(.round)
 
         for summary in sheet.summaries {
+            if let includedTopicIDs {
+                guard includedTopicIDs.contains(summary.summaryTopic.id),
+                      summary.topicIDs.contains(where: { includedTopicIDs.contains($0) }) else { continue }
+            }
             guard let bracketRect = layout.summaryBrackets[summary.id],
                   let summaryFrame = layout.frames[summary.summaryTopic.id],
                   bracketRect.union(summaryFrame).intersects(visibleBounds) else { continue }
@@ -349,6 +359,7 @@ public struct MindMapRenderer {
     private func drawRelationships(
         sheet: Sheet,
         layout: LayoutResult,
+        includedTopicIDs: Set<UUID>?,
         selectedRelationshipID: UUID?,
         editingRelationshipID: UUID? = nil,
         preview: Relationship?,
@@ -365,6 +376,9 @@ public struct MindMapRenderer {
         let visibleBounds = ctx.boundingBoxOfClipPath.insetBy(dx: -40, dy: -40)
         for relationship in sheet.relationships {
             let rel = preview?.id == relationship.id ? preview ?? relationship : relationship
+            if let includedTopicIDs {
+                guard includedTopicIDs.contains(rel.from), includedTopicIDs.contains(rel.to) else { continue }
+            }
             guard let geometry = Self.relationshipGeometry(for: rel, in: layout) else { continue }
             let path = geometry.path
             guard path.boundingBoxOfPath.insetBy(dx: -32, dy: -32).intersects(visibleBounds) else { continue }
@@ -781,6 +795,7 @@ public struct MindMapRenderer {
         topics: [UUID: OutlinedTopic],
         layout: LayoutResult,
         hitIndex: TopicHitIndex?,
+        includedTopicIDs: Set<UUID>?,
         in ctx: CGContext
     ) {
         let clipBounds = ctx.boundingBoxOfClipPath
@@ -790,6 +805,7 @@ public struct MindMapRenderer {
         let visibleBounds = clipBounds.insetBy(dx: -2, dy: -2)
         if let hitIndex {
             for id in hitIndex.topicsIntersecting(visibleBounds) {
+                if let includedTopicIDs, !includedTopicIDs.contains(id) { continue }
                 guard let frame = layout.frames[id],
                       let shape = topics[id]?.outline.shape,
                       let path = nodeOutlinePath(for: shape, frame: frame) else { continue }
@@ -797,6 +813,7 @@ public struct MindMapRenderer {
             }
         } else {
             for (id, frame) in layout.frames where frame.intersects(visibleBounds) {
+                if let includedTopicIDs, !includedTopicIDs.contains(id) { continue }
                 guard let shape = topics[id]?.outline.shape,
                       let path = nodeOutlinePath(for: shape, frame: frame) else { continue }
                 mask.addPath(path)
@@ -817,7 +834,12 @@ public struct MindMapRenderer {
         )
     }
 
-    private func drawBranches(layout: LayoutResult, selectedTopicIDs: Set<UUID>, in ctx: CGContext) {
+    private func drawBranches(
+        layout: LayoutResult,
+        includedTopicIDs: Set<UUID>?,
+        selectedTopicIDs: Set<UUID>,
+        in ctx: CGContext
+    ) {
         ctx.setLineCap(.butt)
         ctx.setLineJoin(.round)
 
@@ -825,6 +847,23 @@ public struct MindMapRenderer {
         let strokeMargin = max(1, CGFloat(theme.lineWidth))
         let visibleBounds = ctx.boundingBoxOfClipPath.insetBy(dx: -strokeMargin, dy: -strokeMargin)
         for rootID in layout.centralTopicIDs {
+            if let includedTopicIDs {
+                guard includedTopicIDs.contains(rootID),
+                      let root = layout.frames[rootID] else { continue }
+                let selectedJoints = layout.fishboneJoints.compactMap { childID, joint -> CGFloat? in
+                    guard includedTopicIDs.contains(childID),
+                          layout.parents[childID] == rootID else { return nil }
+                    return joint.x
+                }
+                guard let maxJointX = selectedJoints.max(), root.maxX < maxJointX else { continue }
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: root.maxX, y: root.midY))
+                path.addLine(to: CGPoint(x: maxJointX, y: root.midY))
+                ctx.setStrokeColor(HexColor.cgColor(theme.textHex) ?? CGColor(gray: 0.5, alpha: 1))
+                ctx.addPath(path)
+                ctx.strokePath()
+                continue
+            }
             guard let spine = BranchGeometry.spine(in: layout, rootID: rootID, selectedTopicIDs: selectedTopicIDs) else { continue }
             ctx.setStrokeColor(HexColor.cgColor(theme.textHex) ?? CGColor(gray: 0.5, alpha: 1))
             ctx.addPath(spine)
@@ -836,6 +875,9 @@ public struct MindMapRenderer {
             guard let parentID = layout.parents[id],
                   let parentFrame = layout.frames[parentID],
                   let childFrame = layout.frames[id] else { continue }
+            if let includedTopicIDs {
+                guard includedTopicIDs.contains(id), includedTopicIDs.contains(parentID) else { continue }
+            }
             var edgeBounds = parentFrame.union(childFrame)
             if let joint = layout.fishboneJoints[id] {
                 edgeBounds = edgeBounds.union(CGRect(origin: joint, size: .zero))
@@ -860,6 +902,7 @@ public struct MindMapRenderer {
         preparedText: [UUID: PreparedTopicText],
         layout: LayoutResult,
         hitIndex: TopicHitIndex?,
+        includedTopicIDs: Set<UUID>?,
         selectedTopicIDs: Set<UUID>,
         hiddenTextTopicIDs: Set<UUID>,
         summaryTopicIDs: Set<UUID> = [],
@@ -906,6 +949,7 @@ public struct MindMapRenderer {
             candidateIDs = layout.order
         }
         for id in candidateIDs {
+            if let includedTopicIDs, !includedTopicIDs.contains(id) { continue }
             guard let frame = layout.frames[id], let topic = topics[id] else { continue }
             let isSelected = selectedTopicIDs.contains(id)
             let isHovered = hoveredTopicID == id
